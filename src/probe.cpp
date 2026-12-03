@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <map>
 
+#include "partlib.h"
 #include "tools.h"
 
 namespace {
@@ -226,23 +227,116 @@ std::vector<SpecResult> checkSpecs(const Document& doc, const Connectivity& c) {
         }
         if (s.check == "frequency") {
             r.pass = inRange(t.freq);
+            r.value = t.freq; r.unit = " Hz";
             r.measured = t.freq > 0 ? fmt(t.freq, " Hz") : (t.mean > 0.05f ? "steady, not blinking (" + fmt(t.mean, u) + ")" : "off, not blinking");
         } else if (s.check == "duty") {
             r.pass = inRange(t.duty);
+            r.value = t.duty * 100; r.unit = "%";
             r.measured = fmt(t.duty * 100, "%");
         } else if (s.check == "mean") {
             r.pass = inRange(t.mean);
+            r.value = t.mean; r.unit = u;
             r.measured = fmt(t.mean, u);
         } else if (s.check == "range") {
             r.pass = t.min >= s.lo - 1e-6 && t.max <= s.hi + 1e-6;
+            r.value = t.max; r.unit = u;
             r.measured = fmt(t.min, "") + "–" + fmt(t.max, u);
         } else if (s.check == "swing") {
             r.pass = inRange(t.max - t.min);
+            r.value = t.max - t.min; r.unit = u;
             r.measured = fmt(t.max - t.min, u);
         } else {
             r.error = true;
             r.measured = "unknown check '" + s.check + "'";
         }
+    }
+    return out;
+}
+
+std::string fmtValue(double v, const std::string& unit) { return fmt(v, unit.c_str()); }
+
+namespace {
+double tolerancePct(const PartInst& p, double def) {
+    std::string t = p.prop("tolerance");
+    for (size_t i = 0; i < t.size(); i++)
+        if (std::isdigit((unsigned char)t[i])) return std::clamp(std::atof(t.c_str() + i), 0.01, 80.0);
+    return def;
+}
+std::string pctLabel(const char* what, int dir, double pct) {
+    char b[64];
+    snprintf(b, sizeof b, "%s %s%.0f%%", what, dir > 0 ? "+" : "−", pct);
+    return b;
+}
+}  // namespace
+
+StressResult stressSpecs(const Document& doc) {
+    StressResult out;
+    out.specs.resize(doc.specs.size());
+    if (doc.specs.empty()) return out;
+    // what varies
+    double rTol = 0, cTol = 0, lTol = 0, vTol = 0;
+    for (auto& p : doc.parts) {
+        const std::string& m = p.def->sim;
+        if (m == "resistor") rTol = std::max(rTol, tolerancePct(p, 5));
+        else if (m == "capacitor") cTol = std::max(cTol, tolerancePct(p, p.type.find("electrolytic") != std::string::npos ? 20 : 10));
+        else if (m == "inductor") lTol = std::max(lTol, tolerancePct(p, 10));
+        else if (m == "battery") vTol = 10;
+    }
+    std::vector<std::string> axes;
+    auto pct = [](double v) { char b[16]; snprintf(b, sizeof b, "%g%%", v); return std::string(b); };
+    if (rTol > 0) axes.push_back("resistors ±" + pct(rTol));
+    if (cTol > 0) axes.push_back("capacitors ±" + pct(cTol));
+    if (lTol > 0) axes.push_back("inductors ±" + pct(lTol));
+    if (vTol > 0) axes.push_back("supply ±" + pct(vTol));
+    for (size_t i = 0; i < axes.size(); i++) out.axes += (i ? ", " : "") + axes[i];
+    std::vector<int> rD = rTol > 0 ? std::vector<int>{-1, 1} : std::vector<int>{0};
+    std::vector<int> cD = cTol > 0 ? std::vector<int>{-1, 1} : std::vector<int>{0};
+    std::vector<int> lD = lTol > 0 ? std::vector<int>{-1, 1} : std::vector<int>{0};
+    std::vector<int> vD = vTol > 0 ? std::vector<int>{-1, 0, 1} : std::vector<int>{0};
+    Connectivity c;
+    c.build(doc);  // values don't change the netlist
+    bool first = true;
+    auto scaled = [](const std::string& v, double def, double f) {
+        char b[48];
+        snprintf(b, sizeof b, "%.6g", parseSI(v, def) * f);
+        return std::string(b);
+    };
+    for (int rd : rD) for (int cd : cD) for (int ld : lD) for (int vd : vD) {
+        Document d = doc;
+        std::string label;
+        auto addLabel = [&](const std::string& t) { label += (label.empty() ? "" : ", ") + t; };
+        if (rd) addLabel(pctLabel("resistors", rd, rTol));
+        if (cd) addLabel(pctLabel("capacitors", cd, cTol));
+        if (ld) addLabel(pctLabel("inductors", ld, lTol));
+        for (auto& p : d.parts) {
+            const std::string& m = p.def->sim;
+            if (m == "resistor" && rd) p.props["resistance"] = scaled(p.prop("resistance"), 220, 1 + rd * tolerancePct(p, 5) / 100);
+            else if (m == "capacitor" && cd) {
+                double t = tolerancePct(p, p.type.find("electrolytic") != std::string::npos ? 20 : 10);
+                p.props["capacitance"] = scaled(p.prop("capacitance"), 1e-7, 1 + cd * t / 100);
+            } else if (m == "inductor" && ld) p.props["inductance"] = scaled(p.prop("inductance"), 1e-3, 1 + ld * tolerancePct(p, 10) / 100);
+            else if (m == "battery" && vd) {
+                double v = parseSI(p.prop("voltage"), 9) * (1 + vd * vTol / 100);
+                p.props["voltage"] = fmt(v, "");
+                if (label.find("supply") == std::string::npos) addLabel("supply " + fmt(v, " V"));
+            }
+        }
+        if (label.empty()) label = "nominal";
+        auto res = checkSpecs(d, c);
+        out.corners++;
+        for (size_t i = 0; i < res.size(); i++) {
+            auto& per = out.specs[i];
+            if (res[i].error) continue;
+            if (first || res[i].unit != per.unit) { per.lo = per.hi = res[i].value; per.unit = res[i].unit; }
+            per.lo = std::min(per.lo, res[i].value);
+            per.hi = std::max(per.hi, res[i].value);
+            if (!res[i].pass && per.holds) {
+                per.holds = false;
+                per.failsAt = label;
+                per.failMeasured = res[i].measured;
+            }
+        }
+        first = false;
     }
     return out;
 }

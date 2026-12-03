@@ -7,6 +7,7 @@
 #include <cstdio>
 
 #include "app.h"
+#include "partlib.h"
 
 void App::drawRightTabs(Rect r, float y) {
     float s = ui.s, pad = 10 * s;
@@ -368,26 +369,39 @@ TLayout gLayout;
 // ---- living specs ----
 void App::updateSpecs() {
     if (doc.specs.empty()) { specRes.clear(); specRev = doc.revision; return; }
-    if (specRev == doc.revision && specRes.size() == doc.specs.size()) return;
+    bool stale = !(specRev == doc.revision && specRes.size() == doc.specs.size());
+    bool stressStale = stressOn && !(stressRev == doc.revision && stressRes.specs.size() == doc.specs.size());
+    if (!stale && !stressStale) return;
     Uint64 now = SDL_GetTicks();
     if (!specSeenChange) specSeenChange = now;
     // while something is being dragged the revision changes every frame: re-check a few times a second
-    if (now - specSeenChange < 200 && specRes.size() == doc.specs.size()) return;
-    Connectivity c;
-    c.build(doc);
-    specRes = checkSpecs(doc, c);
-    specRev = doc.revision;
-    specSeenChange = 0;
+    bool first = specRes.size() != doc.specs.size();
+    if (stale && (first || now - specSeenChange >= 200)) {
+        Connectivity c;
+        c.build(doc);
+        specRes = checkSpecs(doc, c);
+        specRev = doc.revision;
+    }
+    // the what-if run is ~10× the work: wait for the edit to settle
+    if (stressStale && (stressRes.specs.size() != doc.specs.size() || now - specSeenChange >= 600)) {
+        stressRes = stressSpecs(doc);
+        stressRev = doc.revision;
+    }
+    if (specRev == doc.revision && (!stressOn || stressRev == doc.revision)) specSeenChange = 0;
 }
 
 namespace {
-void specGlyph(Gfx& g, Vec2 c, float r, int state, const Theme& th) {  // 0 fail, 1 pass, 2 can't check
-    uint32_t col = state == 1 ? th.ok : state == 0 ? th.danger : th.textDim;
+const uint32_t kWarn = rgba(214, 138, 18);
+// 0 fail, 1 pass, 2 can't check, 3 passes now but not over tolerances
+void specGlyph(Gfx& g, Vec2 c, float r, int state, const Theme& th) {
+    uint32_t col = state == 1 ? th.ok : state == 0 ? th.danger : state == 3 ? kWarn : th.textDim;
     g.fillCircle(c, r, col);
     float u = r / 6, w = std::max(1.2f, 1.6f * u);
-    if (state == 1) g.polyline({{c.x - 3 * u, c.y + 0.2f * u}, {c.x - 0.8f * u, c.y + 2.5f * u}, {c.x + 3.2f * u, c.y - 2.4f * u}}, w, rgba(255, 255, 255));
-    else if (state == 0) { g.line({c.x - 2.4f * u, c.y - 2.4f * u}, {c.x + 2.4f * u, c.y + 2.4f * u}, w, rgba(255, 255, 255)); g.line({c.x + 2.4f * u, c.y - 2.4f * u}, {c.x - 2.4f * u, c.y + 2.4f * u}, w, rgba(255, 255, 255)); }
-    else g.line({c.x - 2.5f * u, c.y}, {c.x + 2.5f * u, c.y}, w, rgba(255, 255, 255));
+    uint32_t wh = rgba(255, 255, 255);
+    if (state == 1) g.polyline({{c.x - 3 * u, c.y + 0.2f * u}, {c.x - 0.8f * u, c.y + 2.5f * u}, {c.x + 3.2f * u, c.y - 2.4f * u}}, w, wh);
+    else if (state == 0) { g.line({c.x - 2.4f * u, c.y - 2.4f * u}, {c.x + 2.4f * u, c.y + 2.4f * u}, w, wh); g.line({c.x + 2.4f * u, c.y - 2.4f * u}, {c.x - 2.4f * u, c.y + 2.4f * u}, w, wh); }
+    else if (state == 3) { g.line({c.x, c.y - 3 * u}, {c.x, c.y + 0.8f * u}, w, wh); g.fillCircle({c.x, c.y + 3 * u}, 0.9f * u, wh); }
+    else g.line({c.x - 2.5f * u, c.y}, {c.x + 2.5f * u, c.y}, w, wh);
 }
 std::string fitText(Gfx& g, std::string t, float px, float w) {
     if (g.textWidth(t, px) <= w) return t;
@@ -398,45 +412,88 @@ std::string fitText(Gfx& g, std::string t, float px, float w) {
     }
     return t + "…";
 }
+// The Add spec sheet speaks in sentences; specs store check names.
+const char* kCheckLabels[] = {"blinks at (Hz)", "is on for (% of the time)", "averages", "stays between", "swings by at least", "nothing is overloaded"};
+const char* kCheckNames[] = {"frequency", "duty", "mean", "range", "swing", "no_damage"};
+std::string gSpecPrefillKey;  // the Add spec sheet prefills limits once per requirement + signal
 }  // namespace
 
 float App::drawSpecsCard(Rect r) {
     updateSpecs();
-    if (doc.specs.empty()) return 0;
     float s = ui.s;
     auto& th = ui.th;
+    if (doc.specs.empty()) {
+        // invite one: a requirement the simulator keeps checking
+        bool any = false;
+        for (auto& p : doc.parts) if (!p.def->isBreadboard) { any = true; break; }
+        if (!any) return 0;
+        Rect b(r.x, r.y, r.w, 30 * s);
+        bool hot = ui.hovered(b);
+        if (ui.button("spec-invite", b, "", BTN_FLAT)) openSpecSheet();
+        g.fillRoundRect(b, 8 * s, hot ? th.buttonHover : th.panel2);
+        g.strokeRoundRect(b, 8 * s, std::max(1.f, s), withAlpha(th.border, 140));
+        g.text({b.x + 12 * s, b.center().y}, "+", 16 * s, th.accent, 0);
+        g.text({b.x + 28 * s, b.center().y}, fitText(g, "Add a spec: something the circuit must keep doing", 12.5f * s, b.w - 40 * s), 12.5f * s,
+               hot ? th.text : th.textDim, 0);
+        ui.tooltip(b, "Like \"LED1 blinks at 1.5–2.5 Hz\". The simulator re-checks it after every change, yours or the AI's.");
+        return b.h;
+    }
     size_t n = doc.specs.size();
+    bool stressReady = stressOn && stressRes.specs.size() == n;
     int pass = 0;
-    for (size_t i = 0; i < specRes.size() && i < n; i++) if (specRes[i].pass) pass++;
+    for (size_t i = 0; i < n; i++) {
+        bool ok = i < specRes.size() && specRes[i].pass;
+        if (stressReady) ok = ok && stressRes.specs[i].holds;
+        if (ok) pass++;
+    }
     bool allOk = pass == (int)n;
     float headH = 30 * s, rowH = 26 * s;
     size_t shown = specsOpen ? std::min<size_t>(n, 6) : 0;
-    float h = headH + (float)shown * rowH + (n > shown && specsOpen ? 20 * s : 0) + (specsOpen ? 6 * s : 0);
+    float subH = specsOpen && stressOn ? 18 * s : 0;
+    float h = headH + subH + (float)shown * rowH + (n > shown && specsOpen ? 20 * s : 0) + (specsOpen ? 6 * s : 0);
     Rect card(r.x, r.y, r.w, h);
     g.fillRoundRect(card, 10 * s, th.field);
-    g.strokeRoundRect(card, 10 * s, std::max(1.f, s), allOk ? withAlpha(th.ok, 120) : withAlpha(th.danger, 150));
-    // header
+    g.strokeRoundRect(card, 10 * s, std::max(1.f, s), allOk ? withAlpha(th.ok, 120) : withAlpha(stressOn ? kWarn : th.danger, 150));
+    // header: [status] Specs ……… [What if?] [+] 3/3 pass [v]
     Rect hr(card.x, card.y, card.w, headH);
-    if (ui.button("spec-head", hr, "", BTN_FLAT)) specsOpen = !specsOpen;
-    specGlyph(g, {hr.x + 18 * s, hr.center().y}, 8 * s, allOk ? 1 : 0, th);
+    std::string sum = std::to_string(pass) + "/" + std::to_string(n) + (stressOn ? " hold" : " pass");
+    float sumW = g.textWidth(sum, 12.5f * s);
+    Rect addB(hr.r() - 30 * s - sumW - 30 * s, hr.y + 4 * s, 24 * s, 22 * s);
+    float wiW = g.textWidth("What if?", 11.5f * s) + 16 * s;
+    Rect wiB(addB.x - wiW - 6 * s, hr.y + 5 * s, wiW, 20 * s);
+    bool overCtl = addB.contains(in.mouse) || wiB.contains(in.mouse);
+    if (!overCtl && ui.button("spec-head", hr, "", BTN_FLAT)) specsOpen = !specsOpen;
+    specGlyph(g, {hr.x + 18 * s, hr.center().y}, 8 * s, allOk ? 1 : stressOn ? 3 : 0, th);
     g.text({hr.x + 32 * s, hr.center().y}, "Specs", 14 * s, th.text, 0);
     float tx = hr.x + 32 * s + g.textWidth("Specs", 14 * s) + 8 * s;
-    g.text({tx, hr.center().y}, "live-checked by the simulator", 11.5f * s, th.textDim, 0);
-    std::string sum = std::to_string(pass) + "/" + std::to_string(n) + " pass";
-    g.text({hr.r() - 30 * s, hr.center().y}, sum, 12.5f * s, allOk ? th.ok : th.danger, 2);
+    if (wiB.x - tx > 90 * s) g.text({tx, hr.center().y}, fitText(g, "live-checked by the simulator", 11.5f * s, wiB.x - tx - 6 * s), 11.5f * s, th.textDim, 0);
+    if (ui.button("spec-whatif", wiB, "", BTN_FLAT)) { stressOn = !stressOn; stressRev = -1; specsOpen = true; }
+    g.fillRoundRect(wiB, 10 * s, stressOn ? kWarn : (ui.hovered(wiB) ? th.buttonHover : th.panel2));
+    g.text(wiB.center(), "What if?", 11.5f * s, stressOn ? rgba(255, 255, 255) : th.text, 1);
+    ui.tooltip(wiB, "Also check every spec with parts at the edges of their tolerances (resistors ±5%, electrolytic capacitors ±20%, "
+                    "battery ±10%): does it still work with the parts you'll actually buy?");
+    if (ui.button("spec-add", addB, "", BTN_FLAT)) openSpecSheet();
+    g.text(addB.center(), "+", 17 * s, th.accent, 1);
+    ui.tooltip(addB, "Add a spec");
+    g.text({hr.r() - 30 * s, hr.center().y}, sum, 12.5f * s, allOk ? th.ok : stressOn ? kWarn : th.danger, 2);
     ui.drawIcon(specsOpen ? "chevron" : "chevright", Rect(hr.r() - 24 * s, hr.y + 8 * s, 14 * s, 14 * s), th.textDim);
-    ui.tooltip(hr, "Requirements the circuit must keep meeting. Ask the AI to add one, e.g. \"the LED should blink twice a second\".");
     if (!specsOpen) return h;
     float y = hr.b();
+    if (stressOn) {
+        std::string t = !stressReady ? "Checking tolerances…" : stressRes.axes.empty() ? "Nothing here has a tolerance to vary"
+                        : "Over " + stressRes.axes + " · " + std::to_string(stressRes.corners) + " cases";
+        g.text({card.x + 12 * s, y + 7 * s}, fitText(g, t, 11.5f * s, card.w - 24 * s), 11.5f * s, th.textDim, 0);
+        y += subH;
+    }
     for (size_t i = 0; i < shown; i++) {
         const Spec& sp = doc.specs[i];
         SpecResult res = i < specRes.size() ? specRes[i] : SpecResult{};
+        const StressResult::Per* st = stressReady ? &stressRes.specs[i] : nullptr;
         Rect row(card.x + 4 * s, y, card.w - 8 * s, rowH);
         bool hot = ui.hovered(row);
         if (hot) g.fillRoundRect(row, 6 * s, th.panel2);
-        int state = res.error ? 2 : res.pass ? 1 : 0;
+        int state = res.error ? 2 : !res.pass ? 0 : (st && !st->holds) ? 3 : 1;
         specGlyph(g, {row.x + 14 * s, row.center().y}, 6.5f * s, state, th);
-        // right: waveform (or remove on hover), measured value
         Rect wave(row.r() - 54 * s, row.y + 6 * s, 46 * s, rowH - 12 * s);
         if (hot) {
             Rect xb(row.r() - 26 * s, row.y + 3 * s, 20 * s, 20 * s);
@@ -452,25 +509,169 @@ float App::drawSpecsCard(Rect r) {
             wave.x -= 24 * s;
         }
         if (!res.shape.empty()) {
-            uint32_t wc = state == 1 ? withAlpha(th.ok, 200) : withAlpha(th.danger, 200);
+            uint32_t wc = withAlpha(state == 1 ? th.ok : state == 3 ? kWarn : th.danger, 200);
             std::vector<Vec2> pts;
             for (size_t k = 0; k < res.shape.size(); k++)
                 pts.push_back({wave.x + wave.w * (float)k / (float)(res.shape.size() - 1), wave.b() - wave.h * res.shape[k]});
             g.polyline(pts, std::max(1.f, 1.3f * s), wc);
         }
         float mx = (res.shape.empty() ? wave.r() : wave.x - 8 * s);
-        std::string meas = fitText(g, res.measured, 12 * s, row.w * 0.38f);
+        std::string measured = res.measured;
+        if (st && sp.check != "no_damage" && !res.error) measured = fmtValue(st->lo, "") + "–" + fmtValue(st->hi, st->unit);
+        std::string meas = fitText(g, measured, 12 * s, row.w * 0.4f);
         float mw = g.textWidth(meas, 12 * s);
-        g.text({mx, row.center().y}, meas, 12 * s, state == 1 ? th.textDim : state == 0 ? th.danger : th.textDim, 2);
+        g.text({mx, row.center().y}, meas, 12 * s, state == 0 ? th.danger : state == 3 ? kWarn : th.textDim, 2);
         std::string d = fitText(g, specDescribe(sp), 12.5f * s, mx - mw - 10 * s - (row.x + 26 * s));
         g.text({row.x + 26 * s, row.center().y}, d, 12.5f * s, th.text, 0);
-        std::string tip = specDescribe(sp) + "\nMeasured: " + res.measured + (sp.note.empty() ? "" : "\nWhy: " + sp.note) +
-                          (sp.author == "ai" ? "\nAdded by the AI" : "");
+        std::string tip = specDescribe(sp) + "\nNow: " + res.measured;
+        if (st) tip += st->holds ? "\nHolds over tolerances (" + measured + ")" : "\nBreaks with " + st->failsAt + ": " + st->failMeasured;
+        if (!sp.note.empty()) tip += "\nWhy: " + sp.note;
+        tip += sp.author == "ai" ? "\nAdded by the AI" : "\nAdded by you";
         ui.tooltip(Rect(row.x, row.y, row.w - 30 * s, row.h), tip);
         y += rowH;
     }
     if (n > shown) g.text({card.x + 30 * s, y + 9 * s}, "+" + std::to_string(n - shown) + " more", 11.5f * s, th.textDim, 0);
     return h;
+}
+
+void App::openSpecSheet(const std::string& signal) {
+    specSignal = signal;
+    if (specSignal.empty()) {  // a sensible default: the first LED, else the selected part
+        for (auto& p : doc.parts) if (p.type.find("led") != std::string::npos) { specSignal = p.label; break; }
+        if (specSignal.empty() && selParts.size() == 1)
+            if (const PartInst* p = doc.part(*selParts.begin())) specSignal = p->label;
+    }
+    specCheck = kCheckLabels[0];
+    gSpecPrefillKey.clear();
+    specMin.clear();
+    specMax.clear();
+    specNote.clear();
+    ui.openSheet("spec", "Add a spec", 520, 470, [this](Rect body) {
+        float s = ui.s;
+        auto& th = ui.th;
+        float y = body.y;
+        int ci = 0;
+        for (int k = 0; k < 6; k++) if (specCheck == kCheckLabels[k]) ci = k;
+        std::string check = kCheckNames[ci];
+        bool needSignal = check != "no_damage";
+        // signal choices: parts, plus the pins of the selected part
+        std::vector<std::string> sigs;
+        for (auto& p : doc.parts) if (!p.def->isBreadboard && !p.def->isBoard) sigs.push_back(p.label);
+        if (selParts.size() == 1)
+            if (const PartInst* p = doc.part(*selParts.begin()))
+                for (auto& pin : p->def->pins) sigs.push_back(p->label + "." + pin.name);
+        float half = (body.w - 12 * s) / 2;
+        g.text({body.x, y + 8 * s}, "Requirement", 13 * s, th.textDim, 0);
+        if (needSignal) g.text({body.x + half + 12 * s, y + 8 * s}, "Signal (part, or PART.PIN for a voltage)", 13 * s, th.textDim, 0);
+        ui.comboField("spec-check", Rect(body.x, y + 20 * s, half, 34 * s), specCheck, std::vector<std::string>(kCheckLabels, kCheckLabels + 6), false);
+        if (needSignal) ui.comboField("spec-sig", Rect(body.x + half + 12 * s, y + 20 * s, half, 34 * s), specSignal, sigs, true);
+        y += 66 * s;
+        bool twoSided = check == "frequency" || check == "duty" || check == "mean" || check == "range";
+        if (check != "no_damage") {
+            const char* unit = check == "frequency" ? "Hz" : check == "duty" ? "%" : specSignal.find('.') != std::string::npos ? "V" : "";
+            g.text({body.x, y + 8 * s}, std::string(check == "swing" ? "At least" : "From") + (*unit ? std::string(" (") + unit + ")" : ""), 13 * s, th.textDim, 0);
+            ui.textField("spec-min", Rect(body.x, y + 20 * s, half, 34 * s), specMin, "", true);
+            if (twoSided) {
+                g.text({body.x + half + 12 * s, y + 8 * s}, std::string(check == "range" ? "To" : "To (optional)") + (*unit ? std::string(" (") + unit + ")" : ""), 13 * s, th.textDim, 0);
+                ui.textField("spec-max", Rect(body.x + half + 12 * s, y + 20 * s, half, 34 * s), specMax, "no limit", true);
+            }
+            y += 66 * s;
+        }
+        g.text({body.x, y + 8 * s}, "Why (optional)", 13 * s, th.textDim, 0);
+        ui.textField("spec-note", Rect(body.x, y + 20 * s, body.w, 34 * s), specNote, "e.g. the status LED should blink about twice a second", true);
+        y += 66 * s;
+
+        // new requirement or signal: prefill limits around what the circuit does right now
+        std::string& prefillKey = gSpecPrefillKey;
+        std::string pk = check + "|" + specSignal;
+        if (pk != prefillKey) {
+            prefillKey = pk;
+            ensureConn();
+            Spec probeSpec;
+            probeSpec.check = check;
+            probeSpec.signal = needSignal ? specSignal : "circuit";
+            std::string e;
+            if (check != "no_damage" && probeResolve(doc, conn, probeSpec.signal, &e)) {
+                Document d = doc;
+                d.specs = {probeSpec};
+                Connectivity c;
+                c.build(d);
+                SpecResult cur = checkSpecs(d, c)[0];
+                auto round2 = [](double v) {  // two significant figures
+                    if (v <= 0) return std::string("0");
+                    double m = std::pow(10.0, std::floor(std::log10(v)) - 1);
+                    char b[32];
+                    snprintf(b, sizeof b, "%g", std::round(v / m) * m);
+                    return std::string(b);
+                };
+                double v = cur.value;
+                if (v > 0) {
+                    if (check == "frequency" || check == "mean") { specMin = round2(v * 0.8); specMax = round2(v * 1.2); }
+                    else if (check == "duty") { specMin = round2(std::max(0.0, v - 10)); specMax = round2(std::min(100.0, v + 10)); }
+                    else if (check == "range") { specMin = "0"; specMax = round2(v * 1.1); }
+                    else if (check == "swing") { specMin = round2(v * 0.8); specMax.clear(); }
+                }
+            }
+        }
+
+        // build the spec and preview it against the circuit as it is now
+        Spec sp;
+        sp.check = check;
+        sp.signal = needSignal ? specSignal : "circuit";
+        sp.lo = parseSI(specMin, 0);
+        sp.hi = parseSI(specMax, 0);
+        if (check == "duty") { sp.lo /= 100; sp.hi /= 100; }
+        if (!twoSided) sp.hi = 0;
+        sp.note = specNote;
+        sp.author = "you";
+        ensureConn();
+        std::string err;
+        bool sigOk = !needSignal || probeResolve(doc, conn, sp.signal, &err);
+        bool valuesOk = check == "no_damage" || (!specMin.empty() && (check != "range" || sp.hi > sp.lo));
+        Rect pv(body.x, y, body.w, 74 * s);
+        g.fillRoundRect(pv, 8 * s, th.panel2);
+        g.text({pv.x + 12 * s, pv.y + 14 * s}, "Preview", 12 * s, th.textDim, 0);
+        if (!sigOk) ui.wrappedText(Rect(pv.x + 12 * s, pv.y + 26 * s, pv.w - 24 * s, 0), err, th.danger, 12.5f * s);
+        else {
+            static std::string lastKey;
+            static SpecResult lastRes;
+            std::string key = sp.signal + "|" + sp.check + "|" + specMin + "|" + specMax + "|" + std::to_string(doc.revision);
+            if (key != lastKey) {
+                Document d = doc;
+                d.specs = {sp};
+                Connectivity c;
+                c.build(d);
+                lastRes = checkSpecs(d, c)[0];
+                lastKey = key;
+            }
+            std::string line = specDescribe(sp);
+            g.text({pv.x + 12 * s, pv.y + 36 * s}, fitText(g, line, 13.5f * s, pv.w - 24 * s), 13.5f * s, th.text, 0);
+            int state = lastRes.error ? 2 : lastRes.pass ? 1 : 0;
+            if (valuesOk) {
+                specGlyph(g, {pv.x + 18 * s, pv.y + 58 * s}, 6.5f * s, state, th);
+                g.text({pv.x + 30 * s, pv.y + 58 * s}, std::string(state == 1 ? "Passes now: " : "Fails now: ") + lastRes.measured, 12.5f * s,
+                       state == 1 ? th.ok : th.danger, 0);
+            } else g.text({pv.x + 12 * s, pv.y + 58 * s}, "Right now: " + lastRes.measured, 12.5f * s, th.textDim, 0);
+            if (!lastRes.shape.empty()) {
+                Rect wave(pv.r() - 110 * s, pv.y + 46 * s, 96 * s, 20 * s);
+                std::vector<Vec2> pts;
+                for (size_t k = 0; k < lastRes.shape.size(); k++)
+                    pts.push_back({wave.x + wave.w * (float)k / (float)(lastRes.shape.size() - 1), wave.b() - wave.h * lastRes.shape[k]});
+                g.polyline(pts, std::max(1.f, 1.4f * s), th.accent);
+            }
+        }
+        float by = body.b() - 38 * s;
+        if (ui.button("spec-ok", Rect(body.r() - 130 * s, by, 130 * s, 38 * s), "Add spec", BTN_PRIMARY, false, sigOk && valuesOk)) {
+            checkpoint();
+            doc.specs.push_back(sp);
+            changed();
+            specsOpen = true;
+            if (compact) drawerAI = true; else rightTab = 2;
+            ui.closeSheet();
+            ui.toast("Spec added: the simulator keeps checking it");
+        }
+        if (ui.button("spec-cancel", Rect(body.r() - 230 * s, by, 90 * s, 38 * s), "Cancel")) ui.closeSheet();
+    });
 }
 
 void App::drawAIPanel(Rect r) {

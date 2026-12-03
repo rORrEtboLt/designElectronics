@@ -310,9 +310,11 @@ private:
         j.set("waveform", t.wave);
         return j;
     }
-    Json specsJson() const {
+    Json specsJson(bool tolerances = false) const {
         Connectivity c = conn();
         auto res = checkSpecs(doc_, c);
+        StressResult st;
+        if (tolerances) st = stressSpecs(doc_);
         Json arr = Json::array();
         int pass = 0;
         for (size_t i = 0; i < doc_.specs.size(); i++) {
@@ -323,12 +325,24 @@ private:
             j.set("measured", res[i].measured);
             if (!res[i].wave.empty()) j.set("waveform", res[i].wave);
             if (!doc_.specs[i].note.empty()) j.set("note", doc_.specs[i].note);
+            if (tolerances && i < st.specs.size()) {
+                auto& p = st.specs[i];
+                Json w = Json::object();
+                w.set("holds", p.holds);
+                if (doc_.specs[i].check != "no_damage") w.set("range", fmtValue(p.lo, "") + "–" + fmtValue(p.hi, p.unit));
+                if (!p.holds) { w.set("fails_at", p.failsAt); w.set("measured_there", p.failMeasured); }
+                j.set("worst_case", w);
+            }
             arr.push(j);
             if (res[i].pass) pass++;
         }
         Json out = Json::object();
         out.set("summary", std::to_string(pass) + "/" + std::to_string(doc_.specs.size()) + " specs pass");
         out.set("specs", arr);
+        if (tolerances) {
+            out.set("tolerances", st.axes.empty() ? "nothing to vary" : st.axes);
+            out.set("corners_checked", st.corners);
+        }
         return out;
     }
 };
@@ -442,7 +456,11 @@ Json Server::tools() const {
         "Re-lay wires in a view as neat right-angle runs on the grid, around part bodies and clear of other nets. Use it after "
         "wiring (look shows wires crossing parts or each other), then look again.",
         schema({{"view", prop("string", "breadboard (default), schematic or pcb")}}));
-    add("check_specs", "Check every living spec of the design against the simulator: pass/FAIL, measured value and waveform.", schema({}));
+    add("check_specs",
+        "Check every living spec of the design against the simulator: pass/FAIL, measured value and waveform. With tolerances: "
+        "true it also re-checks at the edges of the parts' tolerances (resistors ±5%, electrolytics ±20%, supply ±10%…) and "
+        "reports, per spec, the measured range and the corner where it breaks: use it to pick values with margin.",
+        schema({{"tolerances", prop("boolean", "Also check worst cases over part tolerances and supply voltage")}}));
     add("remove_spec", "Delete a living spec by index (see check_specs).", schema({{"index", prop("number", "Spec index")}}, {"index"}));
     add("autoroute", "Route all PCB connections (two layers with vias). Fit the PCB board around the parts first.", schema({}));
     add("run_drc", "Design rules check of the PCB: clearances, parts off the board, overlaps.", schema({}));
@@ -470,7 +488,19 @@ Json Server::call(const std::string& name, const Json& a) {
             if (replaces && s->onReplaced) s->onReplaced();
         }
     } after{this, edits, replaces};
-    return callImpl(name, a);
+    Json out = callImpl(name, a);
+    // In the app, tools that change the layout come back with a small picture of the view the user is
+    // looking at, so the agent sees what it did without asking (look gives a bigger one).
+    static const std::set<std::string> layout = {"add_part", "connect", "place_on_breadboard", "move_part", "remove_part",
+                                                 "remove_wire", "tidy_wires", "autoroute", "load_example", "open_design"};
+    if (render && image.empty() && layout.count(name) && a["picture"].boolean(true)) {
+        std::string png, err;
+        if (render(-1, png, err)) {
+            image = github::base64Encode(png);
+            if (out.isObject()) out.set("picture", "attached: the view the user is looking at, after this change");
+        }
+    }
+    return out;
 }
 
 Json Server::callImpl(const std::string& name, const Json& a) {
@@ -856,7 +886,7 @@ Json Server::callImpl(const std::string& name, const Json& a) {
             j.set("hint", "add_spec records what the circuit must do, e.g. {\"signal\":\"LED1\",\"check\":\"frequency\",\"min\":1.5,\"max\":2.5}");
             return j;
         }
-        return specsJson();
+        return specsJson(a["tolerances"].boolean());
     }
     if (name == "remove_spec") {
         int i = a["index"].i(-1);

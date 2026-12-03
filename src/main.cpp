@@ -101,6 +101,13 @@ void specTests(int& failures) {
     check(back.deserialize(t.d.serialize(), &err) && back.specs.size() == 1 && back.specs[0].hi == 2.5, "specs survive save and load", failures);
     std::string e2;
     check(!probeResolve(t.d, c2, "LED9", &e2) && !e2.empty(), "unknown signals are reported", failures);
+    // what-if: ±20% electrolytic + ±5% resistors + ±10% supply push 2.13 Hz past 2.5 Hz
+    StressResult st = stressSpecs(t.d);
+    printf("  tolerances: %s, %d cases, LED %.2f–%.2f Hz, breaks at %s\n", st.axes.c_str(), st.corners, st.specs[0].lo, st.specs[0].hi, st.specs[0].failsAt.c_str());
+    check(st.corners == 12 && !st.specs[0].holds && st.specs[0].hi > 2.5 && st.specs[0].lo < 2.13, "what-if finds the tolerance corner that breaks a spec", failures);
+    t.d.specs[0].lo = 1.2;
+    t.d.specs[0].hi = 3.2;
+    check(stressSpecs(t.d).specs[0].holds, "a spec with margin holds over tolerances", failures);
 }
 
 // Parts library data (parts/*.txt) and surface-mount pads end to end.

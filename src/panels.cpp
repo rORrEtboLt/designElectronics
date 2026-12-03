@@ -463,6 +463,11 @@ void App::drawInspector(Rect r) {
                 }
             }
             y += 8 * s;
+            if (!readOnly && !p->def->isBreadboard) {
+                if (ui.button("addspec", Rect(x, y, w, rowH), "Add a spec for " + p->label + "…", BTN_NORMAL)) openSpecSheet(p->label);
+                ui.tooltip(Rect(x, y, w, rowH), "A requirement the simulator keeps checking, e.g. \"blinks at 1.5–2.5 Hz\"");
+                y += rowH + 6 * s;
+            }
             if (ui.button("delpart", Rect(x, y, w, rowH), "Delete Part", BTN_NORMAL)) deleteSelection();
             y += rowH + 12 * s;
         }

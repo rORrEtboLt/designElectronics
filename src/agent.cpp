@@ -80,7 +80,8 @@ const char* kSystemPrompt =
     "(e.g. LED1 frequency 1.5–2.5 Hz, no_damage) before or while building; the user sees them as a live checklist that keeps guarding "
     "the circuit after you're done. Wire many pins at once with connect {\"wires\": [[\"R1.pin1\",\"U1.DIS\"], …]}. Verify timing with "
     "measure (frequency, duty, waveform), not a single simulate snapshot, and iterate until check_specs passes. "
-    "After placing or wiring, use look to see the breadboard as the user does; tidy_wires straightens messy wiring, then look again. For microcontroller boards, write an Arduino sketch with "
+    "Tools that change the layout return a small picture of the user's view: check it. Use look for a bigger or other view; "
+    "tidy_wires straightens messy wiring. For microcontroller boards, write an Arduino sketch with "
     "set_part_properties {\"code\": …} and check its Serial output in simulate. Use the real module from list_parts (e.g. max6675, ssd1306) "
     "rather than a generic header standing in for it, so it simulates. In sketches, digital/analog I/O, Serial, bit-banged protocols and "
     "Adafruit_SSD1306/SH1106 drawing are simulated (simulate reports what the OLED shows); other libraries' calls are skipped. Don't save or export files unless asked. "
@@ -197,10 +198,13 @@ void App::ensureAgentBridge() {
         drcIssues.clear();
     };
     st.session->render = [this](int v, std::string& png, std::string& err) {
+        int maxPx = 1400;
+        if (v < 0) { v = view; maxPx = 720; }  // automatic picture after a change: the user's view, small
+        doc.syncWireEnds();
         char* pref = SDL_GetPrefPath("designElectronics", "agent");
         std::string path = std::string(pref ? pref : "") + "look.png";
         SDL_free(pref);
-        if (!renderViewPng(v, path, &err, 1400, true)) return false;
+        if (!renderViewPng(v, path, &err, maxPx, true)) return false;
         std::ifstream f(path, std::ios::binary);
         png.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
         if (png.empty()) { err = "couldn't read the picture back"; return false; }

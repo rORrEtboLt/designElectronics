@@ -39,7 +39,26 @@ struct SpecResult {
     std::string measured;        // "1.98 Hz", "0–8.9 V"
     std::string wave;
     std::vector<float> shape;    // ~48 points, 0–1, for drawing the waveform
+    double value = 0;            // the number the check compares (Hz, fraction, volts…)
+    std::string unit;            // of `value`: " Hz", "%", " V", ""
 };
 std::string specDescribe(const Spec& s);  // "LED1 frequency 1.5–2.5 Hz"
 // Check every spec of the design with one simulation run.
 std::vector<SpecResult> checkSpecs(const Document& doc, const Connectivity& c);
+
+// What-if: re-check the specs with part values at the edges of their tolerances (resistors,
+// capacitors, inductors, supply voltage), all together in each direction.
+struct StressResult {
+    std::string axes;                  // "resistors ±5%, capacitors ±20%, supply ±10%"
+    int corners = 0;
+    struct Per {
+        bool holds = true;             // passes at every corner
+        double lo = 0, hi = 0;         // range of the measured value over the corners
+        std::string unit;
+        std::string failsAt;           // first failing corner, e.g. "resistors −5%, capacitors −20%, supply 8.1 V"
+        std::string failMeasured;
+    };
+    std::vector<Per> specs;
+};
+StressResult stressSpecs(const Document& doc);
+std::string fmtValue(double v, const std::string& unit);  // "2.13 Hz"

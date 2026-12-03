@@ -276,6 +276,12 @@ public:
     int specRev = -1;
     Uint64 specSeenChange = 0;
     bool specsOpen = true;
+    bool stressOn = false;          // "What if?": also check the specs over part tolerances
+    StressResult stressRes;
+    int stressRev = -1;
+    // the Add spec sheet
+    std::string specSignal, specCheck = "blinks at (Hz)", specMin, specMax, specNote;
+    void openSpecSheet(const std::string& signal = "");
     void updateSpecs();
     float drawSpecsCard(Rect r);   // returns the height used
     bool agentsSupported() const;
