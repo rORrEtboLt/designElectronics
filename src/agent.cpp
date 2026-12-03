@@ -7,6 +7,7 @@
 //    └─ applies tool calls to the live doc     └── started by the agent (claude -p …)
 //
 // The agent runs in an empty folder and is only allowed designElectronics' tools.
+#include <fstream>
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
@@ -78,7 +79,8 @@ const char* kSystemPrompt =
     "add current-limiting resistors for LEDs. Work spec-first: turn what the user asked for into living specs with add_spec "
     "(e.g. LED1 frequency 1.5–2.5 Hz, no_damage) before or while building; the user sees them as a live checklist that keeps guarding "
     "the circuit after you're done. Wire many pins at once with connect {\"wires\": [[\"R1.pin1\",\"U1.DIS\"], …]}. Verify timing with "
-    "measure (frequency, duty, waveform), not a single simulate snapshot, and iterate until check_specs passes. For microcontroller boards, write an Arduino sketch with "
+    "measure (frequency, duty, waveform), not a single simulate snapshot, and iterate until check_specs passes. "
+    "After placing or wiring, use look to see the breadboard as the user does; tidy_wires straightens messy wiring, then look again. For microcontroller boards, write an Arduino sketch with "
     "set_part_properties {\"code\": …} and check its Serial output in simulate. Use the real module from list_parts (e.g. max6675, ssd1306) "
     "rather than a generic header standing in for it, so it simulates. In sketches, digital/analog I/O, Serial, bit-banged protocols and "
     "Adafruit_SSD1306/SH1106 drawing are simulated (simulate reports what the OLED shows); other libraries' calls are skipped. Don't save or export files unless asked. "
@@ -194,6 +196,16 @@ void App::ensureAgentBridge() {
         pruneSelection();
         drcIssues.clear();
     };
+    st.session->render = [this](int v, std::string& png, std::string& err) {
+        char* pref = SDL_GetPrefPath("designElectronics", "agent");
+        std::string path = std::string(pref ? pref : "") + "look.png";
+        SDL_free(pref);
+        if (!renderViewPng(v, path, &err, 1400, true)) return false;
+        std::ifstream f(path, std::ios::binary);
+        png.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+        if (png.empty()) { err = "couldn't read the picture back"; return false; }
+        return true;
+    };
     st.session->onReplaced = [this]() {
         for (auto& c : cam) c.valid = false;
         selParts.clear(); selWires.clear(); selNotes.clear();
@@ -223,15 +235,17 @@ void App::ensureAgentBridge() {
                         resp.set("text", "Error: not authorised");
                     } else {
                         // run the tool on the main thread (the document lives there) and wait
-                        struct Wait { std::mutex m; std::condition_variable cv; bool done = false; std::string text; bool err = false; };
+                        struct Wait { std::mutex m; std::condition_variable cv; bool done = false; std::string text, image; bool err = false; };
                         auto w = std::make_shared<Wait>();
                         std::string name = req["name"].str();
                         Json args = req["arguments"];
                         app->runOnMain([stp, w, name, args]() {
                             bool err = false;
-                            std::string text = stp->session ? stp->session->callTool(name, args, err) : "Error: no session";
+                            std::string img;
+                            std::string text = stp->session ? stp->session->callTool(name, args, err, &img) : "Error: no session";
                             std::lock_guard<std::mutex> lk(w->m);
                             w->text = text;
+                            w->image = img;
                             w->err = err;
                             w->done = true;
                             w->cv.notify_all();
@@ -240,6 +254,7 @@ void App::ensureAgentBridge() {
                         w->cv.wait_for(lk, std::chrono::seconds(120), [&] { return w->done; });
                         resp.set("isError", w->done ? w->err : true);
                         resp.set("text", w->done ? w->text : "Error: the app didn't respond");
+                        if (w->done && !w->image.empty()) resp.set("image", w->image);
                     }
                     if (!net::sendAll(c, resp.dump(-1) + "\n")) break;
                 }

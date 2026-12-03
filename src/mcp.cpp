@@ -93,7 +93,9 @@ public:
     Json call(const std::string& name, const Json& a);
     // hooks (in-app session) and forwarding (proxy to the app)
     std::function<void()> beforeEdit, afterEdit, onReplaced;
-    std::function<bool(const std::string& name, const Json& args, std::string& text, bool& isError)> forward;
+    std::function<bool(const std::string& name, const Json& args, std::string& text, bool& isError, std::string& image)> forward;
+    std::function<bool(int view, std::string& png, std::string& err)> render;
+    std::string image;  // base64 PNG returned by the last tool (look)
 
 private:
     Document ownDoc_;
@@ -431,6 +433,15 @@ Json Server::tools() const {
                 {"max", prop("number", "Upper limit (omit for none)")},
                 {"note", prop("string", "Why, in the user's words, e.g. \"blinks about twice a second\"")}},
                {"check"}));
+    add("look",
+        "See a view as a picture, the way the user sees it: check the breadboard layout (parts plugged in where you meant, wires "
+        "crossing or running over parts, pins on the wrong rail), the schematic's readability or the routed PCB. Look after "
+        "placing or wiring, and fix what looks wrong.",
+        schema({{"view", prop("string", "breadboard (default), schematic or pcb")}}));
+    add("tidy_wires",
+        "Re-lay wires in a view as neat right-angle runs on the grid, around part bodies and clear of other nets. Use it after "
+        "wiring (look shows wires crossing parts or each other), then look again.",
+        schema({{"view", prop("string", "breadboard (default), schematic or pcb")}}));
     add("check_specs", "Check every living spec of the design against the simulator: pass/FAIL, measured value and waveform.", schema({}));
     add("remove_spec", "Delete a living spec by index (see check_specs).", schema({{"index", prop("number", "Spec index")}}, {"index"}));
     add("autoroute", "Route all PCB connections (two layers with vias). Fit the PCB board around the parts first.", schema({}));
@@ -446,10 +457,11 @@ Json Server::tools() const {
 
 // Tools that change the design get undo checkpoints / redraws in the app.
 Json Server::call(const std::string& name, const Json& a) {
-    static const std::set<std::string> readOnly = {"list_parts", "get_part_info", "get_design", "simulate", "run_drc", "export", "measure", "check_specs"};
+    static const std::set<std::string> readOnly = {"list_parts", "get_part_info", "get_design", "simulate", "run_drc", "export", "measure", "check_specs", "look"};
     bool edits = !readOnly.count(name);
     bool replaces = name == "new_design" || name == "open_design" || name == "load_example";
     if (edits && beforeEdit) beforeEdit();
+    image.clear();
     struct After {
         Server* s;
         bool edits, replaces;
@@ -765,6 +777,31 @@ Json Server::callImpl(const std::string& name, const Json& a) {
         if (errors.size()) j.set("errors", errors);
         return j;
     }
+    if (name == "tidy_wires") {
+        int v = viewFromName(a["view"].str(), BB);
+        int total = 0;
+        for (auto& w : doc_.wires) if (w.view == v) total++;
+        int n = tidyWires(doc_, v);
+        doc_.touch();
+        Json j = Json::object();
+        j.set("tidied", n);
+        j.set("wires_in_view", total);
+        if (n < total) j.set("note", std::to_string(total - n) + " wire(s) had no clean route and were left as they were");
+        return j;
+    }
+    if (name == "look") {
+        int v = viewFromName(a["view"].str(), BB);
+        if (!render)
+            fail("look needs the designElectronics app: it works when you're connected through the app's AI tab. Here, use "
+                 "export {format: \"svg\", view} to get the drawing, or get_design for positions.");
+        std::string png, err;
+        if (!render(v, png, err)) fail(err.empty() ? "couldn't draw the view" : err);
+        image = github::base64Encode(png);
+        Json j = Json::object();
+        j.set("view", v == BB ? "breadboard" : v == SCH ? "schematic" : "pcb");
+        j.set("image", "attached (PNG)");
+        return j;
+    }
     if (name == "measure") {
         Connectivity c = conn();
         std::vector<std::string> refs;
@@ -1045,11 +1082,12 @@ Json Server::handle(const Json& msg, bool& reply) {
         try {
             const Json& args = p["arguments"].isObject() ? p["arguments"] : Json::object();
             if (forward) {
-                std::string out;
+                std::string out, img;
                 bool isErr = false;
-                if (!forward(p["name"].str(), args, out, isErr)) out = "Error: couldn't reach the designElectronics app (is it still open?)", isErr = true;
+                if (!forward(p["name"].str(), args, out, isErr, img)) out = "Error: couldn't reach the designElectronics app (is it still open?)", isErr = true;
                 item.set("text", out);
                 r.set("isError", isErr);
+                image = img;
             } else {
                 Json out = call(p["name"].str(), args);
                 item.set("text", text(out));
@@ -1060,6 +1098,14 @@ Json Server::handle(const Json& msg, bool& reply) {
             r.set("isError", true);
         }
         content.push(item);
+        if (!image.empty()) {
+            Json im = Json::object();
+            im.set("type", "image");
+            im.set("data", image);
+            im.set("mimeType", "image/png");
+            content.push(im);
+            image.clear();
+        }
         r.set("content", content);
         res.set("result", r);
         return res;
@@ -1078,14 +1124,17 @@ McpSession::McpSession(Document* live) {
     impl_ = std::make_unique<Impl>(live);
 }
 McpSession::~McpSession() = default;
-std::string McpSession::callTool(const std::string& name, const Json& args, bool& isError) {
+std::string McpSession::callTool(const std::string& name, const Json& args, bool& isError, std::string* image) {
     Server& s = *impl_->server;
     s.beforeEdit = beforeEdit;
     s.afterEdit = afterEdit;
     s.onReplaced = onReplaced;
+    s.render = render;
     try {
         Json out = s.call(name, args);
         isError = false;
+        if (image) *image = s.image;
+        s.image.clear();
         return out.dump(1);
     } catch (const ToolError& e) {
         isError = true;
@@ -1109,7 +1158,7 @@ int runMcpServer(int connectPort, const std::string& token) {
     net::Sock appSock = net::kInvalid;
     std::string appBuf;
     if (connectPort > 0) {
-        server.forward = [&](const std::string& name, const Json& args, std::string& text, bool& isError) {
+        server.forward = [&](const std::string& name, const Json& args, std::string& text, bool& isError, std::string& image) {
             if (appSock == net::kInvalid) appSock = net::connectLocal(connectPort);
             if (appSock == net::kInvalid) return false;
             Json req = Json::object();
@@ -1125,6 +1174,7 @@ int runMcpServer(int connectPort, const std::string& token) {
             Json resp = Json::parse(line);
             text = resp["text"].str();
             isError = resp["isError"].boolean();
+            image = resp["image"].str();
             return true;
         };
     }

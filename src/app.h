@@ -334,7 +334,8 @@ public:
     void drawOledFrame(const ard::OledFrame& f, const Prim& screen, const Xform& xf, const Camera& c);
     void drawPartIcon(const PartDefPtr& def, Rect r);
     std::vector<MenuItem> contextMenu(const Hit& h);
-    bool renderViewPng(int v, const std::string& path, std::string* msg);
+    // tags: label every part (pictures for the AI, so it can tell R1 from R2)
+    bool renderViewPng(int v, const std::string& path, std::string* msg, int maxPx = 3000, bool tags = false);
 
     // ---- panels.cpp ----
     void drawTopBar();
