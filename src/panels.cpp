@@ -235,7 +235,7 @@ void App::drawTopBar() {
     if (!compact) {
         std::string t = doc.title + (dirty() ? " •" : "");
         float maxW = 210 * s;
-        while (t.size() > 4 && g.textWidth(t, 13.5f * s) > maxW) t = t.substr(0, t.size() - 4) + "…";
+        t = elideText(g, t, 13.5f * s, maxW);
         g.text({undoR.x - 10 * s, r.center().y}, t, 13.5f * s, ui.th.textDim, 2);
     }
 }

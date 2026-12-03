@@ -32,6 +32,32 @@ std::vector<std::string> wrapText(Gfx& g, const std::string& t, float px, float 
     return lines;
 }
 
+std::string elideText(Gfx& g, const std::string& text, float px, float width, FontFace face) {
+    // one line, and never more than could possibly fit (keeps the measurements short)
+    size_t cap = (size_t)std::max(8.f, width / std::max(1.f, px * 0.25f)) + 8;
+    std::string t;
+    bool cut = false;
+    for (char c : text) {
+        if (t.size() >= cap) { cut = true; break; }
+        t += (c == '\n' || c == '\r' || c == '\t') ? ' ' : c;
+    }
+    if (!cut && g.textWidth(t, px, face) <= width) return t;
+    auto boundary = [&](size_t i) {  // back up to the start of a UTF-8 character
+        while (i > 0 && i < t.size() && ((unsigned char)t[i] & 0xC0) == 0x80) i--;
+        return i;
+    };
+    size_t lo = 0, hi = t.size();  // longest prefix + "…" that fits lies in [lo, hi]
+    while (lo < hi) {
+        size_t mid = boundary((lo + hi + 1) / 2);
+        if (mid <= lo) mid = std::min(hi, lo + 1);
+        if (g.textWidth(t.substr(0, mid) + "…", px, face) <= width) lo = mid;
+        else hi = mid - 1;
+    }
+    lo = boundary(lo);
+    while (lo > 0 && t[lo - 1] == ' ') lo--;
+    return t.substr(0, lo) + "…";
+}
+
 void UI::begin() {
     tip_.clear();
     if (focus_ && in->pressed && !clipStack_.contains(in->mouse)) {

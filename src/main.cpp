@@ -110,6 +110,25 @@ void specTests(int& failures) {
     check(stressSpecs(t.d).specs[0].holds, "a spec with margin holds over tolerances", failures);
 }
 
+// Text that doesn't fit is cut with "…" in a bounded number of steps (a cutting loop once froze the AI tab).
+void elideTests(int& failures) {
+    printf("Text elision\n");
+    Gfx g;  // no fonts: widths are estimated, the cutting logic is the same
+    std::string longLine;
+    for (int i = 0; i < 4000; i++) longLine += "Wiring R1.pin0 → U1.VCC · ";
+    Uint64 t0 = SDL_GetTicksNS();
+    std::string e = elideText(g, longLine, 12, 200);
+    double ms = (double)(SDL_GetTicksNS() - t0) / 1e6;
+    printf("  100 KB line cut to %zu bytes in %.2f ms\n", e.size(), ms);
+    check(g.textWidth(e, 12) <= 200 && e.size() >= 3 && e.compare(e.size() - 3, 3, "…") == 0, "a long line is cut to fit with …", failures);
+    check(ms < 50, "cutting a 100 KB line is quick", failures);
+    check(elideText(g, "short", 12, 200) == "short", "text that fits is unchanged", failures);
+    std::string tiny = elideText(g, "héllo wörld ünïcode", 12, 1);
+    check(tiny == "…", "no room leaves just …", failures);
+    std::string multi = elideText(g, "line one\nline two", 12, 1000);
+    check(multi.find('\n') == std::string::npos, "newlines become spaces", failures);
+}
+
 // Parts library data (parts/*.txt) and surface-mount pads end to end.
 void partDataTests(int& failures) {
     printf("Parts library data\n");
@@ -745,6 +764,7 @@ int selftest() {
     tidyTests(failures);
     videoTests(failures);
     specTests(failures);
+    elideTests(failures);
     printf(failures ? "\n%d FAILURE(S)\n" : "\nAll tests passed.\n", failures);
     return failures ? 1 : 0;
 }

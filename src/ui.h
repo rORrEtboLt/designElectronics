@@ -207,3 +207,5 @@ private:
 };
 
 std::vector<std::string> wrapText(Gfx& g, const std::string& t, float px, float width);
+// One line of `t` that fits `width`, ending in "…" when cut. Binary search: ~10 measurements however long `t` is.
+std::string elideText(Gfx& g, const std::string& t, float px, float width, FontFace face = FONT_UI);

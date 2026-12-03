@@ -44,14 +44,17 @@ std::vector<std::pair<size_t, size_t>> wrapRanges(Gfx& g, const std::string& t, 
             while (k < n && t[k] != ' ') k++;
             if (g.textWidth(t.substr(ls, k - ls), px, face) <= w) { end = j = k; continue; }
             if (end > ls) break;
-            // one word longer than the line: break it between characters
-            size_t c = ls, last = ls;
-            while (c < k) {
-                size_t nx = u8next(t, c);
-                if (g.textWidth(t.substr(ls, nx - ls), px, face) > w && last > ls) break;
-                last = c = nx;
+            // one word longer than the line (a URL, a hex dump…): binary-search the longest piece that fits
+            size_t lo = u8next(t, ls), hi = k;
+            while (lo < hi) {
+                size_t mid = (lo + hi + 1) / 2;
+                while (mid > lo && mid < t.size() && ((unsigned char)t[mid] & 0xC0) == 0x80) mid--;
+                if (mid <= lo) { size_t nx = u8next(t, lo); if (nx > hi || g.textWidth(t.substr(ls, nx - ls), px, face) > w) break; lo = nx; continue; }
+                if (g.textWidth(t.substr(ls, mid - ls), px, face) <= w) lo = mid;
+                else hi = mid - 1;
             }
-            end = std::max(last, u8next(t, ls));
+            while (lo > ls && lo < t.size() && ((unsigned char)t[lo] & 0xC0) == 0x80) lo--;
+            end = std::max(lo, u8next(t, ls));
             break;
         }
         while (end < n && t[end] == ' ') end++;
@@ -403,15 +406,7 @@ void specGlyph(Gfx& g, Vec2 c, float r, int state, const Theme& th) {
     else if (state == 3) { g.line({c.x, c.y - 3 * u}, {c.x, c.y + 0.8f * u}, w, wh); g.fillCircle({c.x, c.y + 3 * u}, 0.9f * u, wh); }
     else g.line({c.x - 2.5f * u, c.y}, {c.x + 2.5f * u, c.y}, w, wh);
 }
-std::string fitText(Gfx& g, std::string t, float px, float w) {
-    if (g.textWidth(t, px) <= w) return t;
-    while (!t.empty() && g.textWidth(t + "…", px) > w) {
-        size_t c = t.size() - 1;
-        while (c > 0 && ((unsigned char)t[c] & 0xC0) == 0x80) c--;
-        t.resize(c);
-    }
-    return t + "…";
-}
+std::string fitText(Gfx& g, const std::string& t, float px, float w) { return elideText(g, t, px, w); }
 // The Add spec sheet speaks in sentences; specs store check names.
 const char* kCheckLabels[] = {"blinks at (Hz)", "is on for (% of the time)", "averages", "stays between", "swings by at least", "nothing is overloaded"};
 const char* kCheckNames[] = {"frequency", "duty", "mean", "range", "swing", "no_damage"};
@@ -790,8 +785,7 @@ void App::drawAIPanel(Rect r) {
             bool hot = ui.hovered(b);
             if (ui.button(std::string("ai-idea-") + idea, b, "", BTN_FLAT, false, ready && !running)) startAgent(idea);
             g.fillRoundRect(b, 6 * s, hot ? withAlpha(th.accent, 30) : th.panel2);
-            std::string t = idea;
-            while (t.size() > 4 && g.textWidth(t, 12.5f * s) > b.w - 20 * s) { t.resize(t.size() - 4); t += "…"; }
+            std::string t = elideText(g, idea, 12.5f * s, b.w - 20 * s);
             g.text({b.x + 10 * s, b.center().y}, t, 12.5f * s, ready ? th.text : th.textDim, 0);
             sy += 36 * s;
         }
@@ -925,14 +919,7 @@ void App::drawAIPanel(Rect r) {
                 if (hot) g.fillRoundRect(hr, 6 * s, th.panel2);
                 ui.drawIcon("bolt", Rect(hr.x + 5 * s, hr.y + 6 * s, 14 * s, 14 * s), it.errors ? th.danger : th.accent);
                 float rx = hr.r() - (it.expandable ? 22 * s : 4 * s);
-                std::string t = it.label;
-                while (t.size() > 4 && g.textWidth(t, 12 * s) > rx - hr.x - 26 * s) {
-                    size_t c = t.size() - 1;
-                    while (c > 0 && ((unsigned char)t[c] & 0xC0) == 0x80) c--;
-                    t.resize(c);
-                    while (!t.empty() && t.size() >= 4 && t.compare(t.size() - 3, 3, "…") == 0) t.resize(t.size() - 3);
-                    t += "…";
-                }
+                std::string t = elideText(g, it.label, 12 * s, rx - hr.x - 26 * s);
                 g.text({hr.x + 24 * s, hr.center().y}, t, 12 * s, hot ? th.text : th.textDim, 0);
                 if (it.expandable) ui.drawIcon(it.open ? "chevron" : "chevright", Rect(hr.r() - 20 * s, hr.y + 6 * s, 14 * s, 14 * s), th.textDim);
             } else if ((int)k == hoverItem && !it.raw.empty() && !aiSelecting) {

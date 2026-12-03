@@ -53,7 +53,20 @@ std::string describeTool(std::string name, const Json& in) {
     if (name.rfind(pre, 0) == 0) name = name.substr(pre.size());
     auto S = [&](const char* k) { return in[k].isString() ? in[k].str() : in[k].isNull() ? std::string() : in[k].dump(-1); };
     if (name == "add_part") return "Adding " + S("type");
-    if (name == "connect") return "Wiring " + S("from_part") + "." + S("from_pin") + " → " + S("to_part") + "." + S("to_pin");
+    if (name == "connect") {
+        if (in["wires"].isArray()) return "Wiring " + std::to_string(in["wires"].size()) + " connection" + (in["wires"].size() == 1 ? "" : "s");
+        return "Wiring " + S("from_part") + "." + S("from_pin") + " → " + S("to_part") + "." + S("to_pin");
+    }
+    if (name == "measure") {
+        std::string sig;
+        for (auto& x : in["signals"].items()) sig += (sig.empty() ? "" : ", ") + x.str();
+        return "Measuring " + sig;
+    }
+    if (name == "add_spec") return "Adding a spec: " + (S("signal").empty() || S("check") == "no_damage" ? S("check") : S("signal") + " " + S("check"));
+    if (name == "check_specs") return in["tolerances"].boolean() ? "Checking specs over tolerances" : "Checking specs";
+    if (name == "remove_spec") return "Removing a spec";
+    if (name == "look") return "Looking at the " + (S("view").empty() ? std::string("breadboard") : S("view"));
+    if (name == "tidy_wires") return "Tidying wires";
     if (name == "place_on_breadboard") return "Plugging " + S("part") + " into " + S("hole");
     if (name == "set_part_properties") return in["properties"].has("code") ? "Writing " + S("part") + "'s program" : "Updating " + S("part");
     if (name == "simulate") return "Running the simulation";
