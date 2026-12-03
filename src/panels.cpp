@@ -235,7 +235,7 @@ void App::drawTopBar() {
     if (!compact) {
         std::string t = doc.title + (dirty() ? " •" : "");
         float maxW = 210 * s;
-        while (t.size() > 4 && g.textWidth(t, 13.5f * s) > maxW) t = t.substr(0, t.size() - 4) + "…";
+        t = elideText(g, t, 13.5f * s, maxW);
         g.text({undoR.x - 10 * s, r.center().y}, t, 13.5f * s, ui.th.textDim, 2);
     }
 }
@@ -463,6 +463,11 @@ void App::drawInspector(Rect r) {
                 }
             }
             y += 8 * s;
+            if (!readOnly && !p->def->isBreadboard) {
+                if (ui.button("addspec", Rect(x, y, w, rowH), "Add a spec for " + p->label + "…", BTN_NORMAL)) openSpecSheet(p->label);
+                ui.tooltip(Rect(x, y, w, rowH), "A requirement the simulator keeps checking, e.g. \"blinks at 1.5–2.5 Hz\"");
+                y += rowH + 6 * s;
+            }
             if (ui.button("delpart", Rect(x, y, w, rowH), "Delete Part", BTN_NORMAL)) deleteSelection();
             y += rowH + 12 * s;
         }
@@ -745,6 +750,32 @@ void App::drawCanvasOverlay() {
         g.fillRoundRect(r, 19 * s, rgba(255, 255, 255, 230));
         g.strokeRoundRect(r, 19 * s, std::max(1.f, s), ui.th.border);
         g.text(r.center(), hint, 15 * s, ui.th.textDim, 1);
+    }
+    // living specs: a pass/fail badge so a broken requirement is visible from any tab
+    if (!doc.specs.empty() && !readOnly) {
+        updateSpecs();
+        int pass = 0;
+        for (auto& r : specRes) if (r.pass) pass++;
+        int n = (int)doc.specs.size();
+        bool ok = pass == n && (int)specRes.size() == n;
+        std::string t = ok ? "Specs " + std::to_string(pass) + "/" + std::to_string(n) : std::to_string(n - pass) + (n - pass == 1 ? " spec failing" : " specs failing");
+        float w = g.textWidth(t, 13 * s) + 40 * s;
+        Rect b(c.r() - w - 12 * s, c.y + 12 * s, w, 30 * s);
+        bool aiShown = compact ? drawerAI : rightTab == 2;
+        if (ui.button("spec-badge", b, "", BTN_FLAT)) { if (compact) drawerAI = true; else rightTab = 2; }
+        g.fillRoundRect(b, 15 * s, ok ? rgba(255, 255, 255, 235) : rgba(208, 52, 52, 240));
+        if (ok) g.strokeRoundRect(b, 15 * s, std::max(1.f, s), withAlpha(ui.th.ok, 160));
+        uint32_t fg = ok ? ui.th.text : rgba(255, 255, 255);
+        g.fillCircle({b.x + 16 * s, b.center().y}, 6 * s, ok ? ui.th.ok : rgba(255, 255, 255));
+        float u = 1 * s;
+        if (ok) g.polyline({{b.x + 13 * s, b.center().y}, {b.x + 15.2f * s, b.center().y + 2.2f * u}, {b.x + 19 * s, b.center().y - 2.4f * u}}, std::max(1.2f, 1.5f * s), rgba(255, 255, 255));
+        else { g.line({b.x + 13.6f * s, b.center().y - 2.4f * s}, {b.x + 18.4f * s, b.center().y + 2.4f * s}, std::max(1.2f, 1.5f * s), ui.th.danger); g.line({b.x + 18.4f * s, b.center().y - 2.4f * s}, {b.x + 13.6f * s, b.center().y + 2.4f * s}, std::max(1.2f, 1.5f * s), ui.th.danger); }
+        g.text({b.x + 28 * s, b.center().y}, t, 13 * s, fg, 0);
+        std::string tip;
+        for (size_t i = 0; i < doc.specs.size() && i < specRes.size(); i++)
+            tip += std::string(specRes[i].pass ? "✓ " : "✗ ") + specDescribe(doc.specs[i]) + " — " + specRes[i].measured + "\n";
+        if (!aiShown) tip += "Click to open the specs";
+        ui.tooltip(b, tip);
     }
     float y = c.y + 12 * s;
     simNotesRect = Rect();

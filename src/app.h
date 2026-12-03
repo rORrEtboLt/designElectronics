@@ -13,6 +13,7 @@
 #include "doc.h"
 #include "gfx.h"
 #include "history.h"
+#include "probe.h"
 #include "tools.h"
 #include "ui.h"
 
@@ -262,6 +263,28 @@ public:
     size_t agentSeen = 0;  // messages already scrolled to
     bool agentWasRunning = false;
     int agentStartRev = 0;
+    Uint64 agentStartTicks = 0;
+    // transcript text selection (byte offsets into the panel's flattened text)
+    size_t aiSelA = 0, aiSelB = 0;
+    bool aiSelecting = false, aiSelAllReq = false, aiPanelDrawn = false;
+    std::string aiSelText;          // what Cmd+C copies while the AI panel shows a selection
+    Rect aiListRect;                // the transcript, for Cmd+A
+    std::set<size_t> aiToolOpen;    // expanded tool-call groups (index of their first message)
+    float aiPrevMax = 0;            // last frame's max scroll, to follow new output only when at the bottom
+    float aiPrevTotal = 0;          // last frame's transcript height: follow only when it grows
+    // living specs (probe.h): re-checked shortly after every change
+    std::vector<SpecResult> specRes;
+    int specRev = -1;
+    Uint64 specSeenChange = 0;
+    bool specsOpen = true;
+    bool stressOn = false;          // "What if?": also check the specs over part tolerances
+    StressResult stressRes;
+    int stressRev = -1;
+    // the Add spec sheet
+    std::string specSignal, specCheck = "blinks at (Hz)", specMin, specMax, specNote;
+    void openSpecSheet(const std::string& signal = "");
+    void updateSpecs();
+    float drawSpecsCard(Rect r);   // returns the height used
     bool agentsSupported() const;
     void detectAgents();
     void ensureAgentBridge();
@@ -318,7 +341,8 @@ public:
     void drawOledFrame(const ard::OledFrame& f, const Prim& screen, const Xform& xf, const Camera& c);
     void drawPartIcon(const PartDefPtr& def, Rect r);
     std::vector<MenuItem> contextMenu(const Hit& h);
-    bool renderViewPng(int v, const std::string& path, std::string* msg);
+    // tags: label every part (pictures for the AI, so it can tell R1 from R2)
+    bool renderViewPng(int v, const std::string& path, std::string* msg, int maxPx = 3000, bool tags = false);
 
     // ---- panels.cpp ----
     void drawTopBar();

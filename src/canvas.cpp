@@ -1039,12 +1039,12 @@ void App::drawCanvas(int v, const Camera& c, Rect vp, bool exporting) {
     g.setClip(nullptr);
 }
 
-bool App::renderViewPng(int v, const std::string& path, std::string* msg) {
+bool App::renderViewPng(int v, const std::string& path, std::string* msg, int maxPx, bool tags) {
     bool any;
     Rect b = worldExtent(doc, v, &any);
     if (!any) { if (msg) *msg = "This view is empty."; return false; }
     b = Rect(b.x - 150, b.y - 150, b.w + 300, b.h + 300);
-    float zoom = std::min({3000 / b.w, 3000 / b.h, 1.0f});
+    float zoom = std::min({(float)maxPx / b.w, (float)maxPx / b.h, 1.0f});
     int w = std::max(16, (int)(b.w * zoom)), h = std::max(16, (int)(b.h * zoom));
     SDL_Texture* tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, w, h);
     if (!tex) { if (msg) *msg = SDL_GetError(); return false; }
@@ -1056,6 +1056,18 @@ bool App::renderViewPng(int v, const std::string& path, std::string* msg) {
     c.valid = true;
     float savedScale = ui.s;
     drawCanvas(v, c, Rect(0, 0, (float)w, (float)h), true);
+    if (tags) {
+        float px = 13;
+        for (auto& p : doc.parts) {
+            if (!p.inView(v) || p.def->isBreadboard || p.label.empty()) continue;
+            Rect wb = p.worldBounds(v);
+            Vec2 a(wb.x * zoom + c.pan.x, wb.y * zoom + c.pan.y);
+            float tw = g.textWidth(p.label, px) + 8;
+            Rect tag(std::clamp(a.x, 0.f, (float)w - tw), std::clamp(a.y - 18, 0.f, (float)h - 17), tw, 17);
+            g.fillRoundRect(tag, 4, rgba(20, 20, 24, 215));
+            g.text(tag.center(), p.label, px, rgba(255, 230, 90), 1);
+        }
+    }
     g.flush();
     SDL_Surface* surf = SDL_RenderReadPixels(ren, nullptr);
     SDL_SetRenderTarget(ren, nullptr);

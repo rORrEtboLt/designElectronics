@@ -7,6 +7,7 @@
 //    └─ applies tool calls to the live doc     └── started by the agent (claude -p …)
 //
 // The agent runs in an empty folder and is only allowed designElectronics' tools.
+#include <fstream>
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
@@ -52,7 +53,20 @@ std::string describeTool(std::string name, const Json& in) {
     if (name.rfind(pre, 0) == 0) name = name.substr(pre.size());
     auto S = [&](const char* k) { return in[k].isString() ? in[k].str() : in[k].isNull() ? std::string() : in[k].dump(-1); };
     if (name == "add_part") return "Adding " + S("type");
-    if (name == "connect") return "Wiring " + S("from_part") + "." + S("from_pin") + " → " + S("to_part") + "." + S("to_pin");
+    if (name == "connect") {
+        if (in["wires"].isArray()) return "Wiring " + std::to_string(in["wires"].size()) + " connection" + (in["wires"].size() == 1 ? "" : "s");
+        return "Wiring " + S("from_part") + "." + S("from_pin") + " → " + S("to_part") + "." + S("to_pin");
+    }
+    if (name == "measure") {
+        std::string sig;
+        for (auto& x : in["signals"].items()) sig += (sig.empty() ? "" : ", ") + x.str();
+        return "Measuring " + sig;
+    }
+    if (name == "add_spec") return "Adding a spec: " + (S("signal").empty() || S("check") == "no_damage" ? S("check") : S("signal") + " " + S("check"));
+    if (name == "check_specs") return in["tolerances"].boolean() ? "Checking specs over tolerances" : "Checking specs";
+    if (name == "remove_spec") return "Removing a spec";
+    if (name == "look") return "Looking at the " + (S("view").empty() ? std::string("breadboard") : S("view"));
+    if (name == "tidy_wires") return "Tidying wires";
     if (name == "place_on_breadboard") return "Plugging " + S("part") + " into " + S("hole");
     if (name == "set_part_properties") return in["properties"].has("code") ? "Writing " + S("part") + "'s program" : "Updating " + S("part");
     if (name == "simulate") return "Running the simulation";
@@ -75,7 +89,12 @@ const char* kSystemPrompt =
     "The user sees the design update live while you work. Use the designElectronics MCP tools to read and change the design "
     "that is currently open: start with get_design. Build circuits that work: pick parts with list_parts/get_part_info, "
     "add_part, place parts on a breadboard with place_on_breadboard (check the reported holes for shorts) and/or connect pins, "
-    "add current-limiting resistors for LEDs, then simulate to verify. For microcontroller boards, write an Arduino sketch with "
+    "add current-limiting resistors for LEDs. Work spec-first: turn what the user asked for into living specs with add_spec "
+    "(e.g. LED1 frequency 1.5–2.5 Hz, no_damage) before or while building; the user sees them as a live checklist that keeps guarding "
+    "the circuit after you're done. Wire many pins at once with connect {\"wires\": [[\"R1.pin1\",\"U1.DIS\"], …]}. Verify timing with "
+    "measure (frequency, duty, waveform), not a single simulate snapshot, and iterate until check_specs passes. "
+    "Tools that change the layout return a small picture of the user's view: check it. Use look for a bigger or other view; "
+    "tidy_wires straightens messy wiring. For microcontroller boards, write an Arduino sketch with "
     "set_part_properties {\"code\": …} and check its Serial output in simulate. Use the real module from list_parts (e.g. max6675, ssd1306) "
     "rather than a generic header standing in for it, so it simulates. In sketches, digital/analog I/O, Serial, bit-banged protocols and "
     "Adafruit_SSD1306/SH1106 drawing are simulated (simulate reports what the OLED shows); other libraries' calls are skipped. Don't save or export files unless asked. "
@@ -191,6 +210,19 @@ void App::ensureAgentBridge() {
         pruneSelection();
         drcIssues.clear();
     };
+    st.session->render = [this](int v, std::string& png, std::string& err) {
+        int maxPx = 1400;
+        if (v < 0) { v = view; maxPx = 720; }  // automatic picture after a change: the user's view, small
+        doc.syncWireEnds();
+        char* pref = SDL_GetPrefPath("designElectronics", "agent");
+        std::string path = std::string(pref ? pref : "") + "look.png";
+        SDL_free(pref);
+        if (!renderViewPng(v, path, &err, maxPx, true)) return false;
+        std::ifstream f(path, std::ios::binary);
+        png.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+        if (png.empty()) { err = "couldn't read the picture back"; return false; }
+        return true;
+    };
     st.session->onReplaced = [this]() {
         for (auto& c : cam) c.valid = false;
         selParts.clear(); selWires.clear(); selNotes.clear();
@@ -220,15 +252,17 @@ void App::ensureAgentBridge() {
                         resp.set("text", "Error: not authorised");
                     } else {
                         // run the tool on the main thread (the document lives there) and wait
-                        struct Wait { std::mutex m; std::condition_variable cv; bool done = false; std::string text; bool err = false; };
+                        struct Wait { std::mutex m; std::condition_variable cv; bool done = false; std::string text, image; bool err = false; };
                         auto w = std::make_shared<Wait>();
                         std::string name = req["name"].str();
                         Json args = req["arguments"];
                         app->runOnMain([stp, w, name, args]() {
                             bool err = false;
-                            std::string text = stp->session ? stp->session->callTool(name, args, err) : "Error: no session";
+                            std::string img;
+                            std::string text = stp->session ? stp->session->callTool(name, args, err, &img) : "Error: no session";
                             std::lock_guard<std::mutex> lk(w->m);
                             w->text = text;
+                            w->image = img;
                             w->err = err;
                             w->done = true;
                             w->cv.notify_all();
@@ -237,6 +271,7 @@ void App::ensureAgentBridge() {
                         w->cv.wait_for(lk, std::chrono::seconds(120), [&] { return w->done; });
                         resp.set("isError", w->done ? w->err : true);
                         resp.set("text", w->done ? w->text : "Error: the app didn't respond");
+                        if (w->done && !w->image.empty()) resp.set("image", w->image);
                     }
                     if (!net::sendAll(c, resp.dump(-1) + "\n")) break;
                 }

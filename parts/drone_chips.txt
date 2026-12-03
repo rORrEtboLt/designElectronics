@@ -1,0 +1,71 @@
+# Chips found on drone flight controllers and ESCs. Every pinout and land
+# pattern below was taken from the manufacturer's datasheet named in the block
+# and checked against both its pin table and its top-view figure.
+
+# DS8626 Rev 12, Figure 12 (LQFP64 top view) and Table 7 (LQFP64 column) agree
+# on all 64 pins; LQFP64 is 10 × 10 mm, 0.5 mm pitch.
+[STM32F405RG]
+title     = Arm Cortex-M4 MCU, 168 MHz, 1 MB Flash
+category  = Microcontroller
+desc      = The microcontroller on most F4 flight controllers: Cortex-M4F with FPU, 1 MB flash, 192 KB RAM, 1.8–3.6 V. PH0/PH1 take the crystal, PA13/PA14 are SWD, VCAP_1/VCAP_2 each need 2.2 µF to ground.
+datasheet = https://www.st.com/resource/en/datasheet/stm32f405rg.pdf
+package   = LQFP-64 10x10 P0.5
+pins      = VBAT PC13 PC14 PC15 PH0 PH1 NRST PC0 PC1 PC2 PC3 VSSA VDDA PA0 PA1 PA2
+            PA3 VSS VDD PA4 PA5 PA6 PA7 PC4 PC5 PB0 PB1 PB2 PB10 PB11 VCAP_1 VDD
+            PB12 PB13 PB14 PB15 PC6 PC7 PC8 PC9 PA8 PA9 PA10 PA11 PA12 PA13 VCAP_2 VDD
+            PA14 PA15 PC10 PC11 PC12 PD2 PB3 PB4 PB5 PB6 PB7 BOOT0 PB8 PB9 VSS VDD
+
+# DS-000347 Rev 1.6 (and Rev 1.2): Table 10, Figure 5 and the 10.2 package
+# drawing — 2.5 × 3.0 mm LGA-14, 0.475 × 0.25 mm pads, centres 1.1625 / 0.9125 mm.
+[ICM-42688-P]
+title     = 6-axis IMU (gyro + accelerometer)
+category  = Sensors
+desc      = Low-noise gyro and accelerometer used on most current flight controllers; SPI up to 24 MHz or I²C/I3C. VDD 1.71–3.6 V, VDDIO 1.71–3.6 V. RESV pins 2, 3, 10, 11 may float or go to GND; pin 7 must go to GND.
+datasheet = https://invensense.tdk.com/products/icm-42688-p/
+package   = LGA-14 3x2.5 P0.5 S4x3 PAD0.475x0.25 IN0.1
+pins      = AP_SDO/AP_AD0 RESV RESV INT1/INT VDDIO GND RESV VDD INT2/FSYNC/CLKIN RESV RESV AP_CS AP_SCL/AP_SCLK AP_SDA/AP_SDIO/AP_SDI
+
+# BST-BMI270-DS000-08 rev 1.6: Table 22, the 7.1 top view and the 8.3 landing
+# pattern — 2.5 × 3.0 mm LGA-14, 0.475 × 0.25 mm pads 0.1 mm in from the edge.
+[BMI270]
+title     = 6-axis IMU (gyro + accelerometer)
+category  = Sensors
+desc      = Bosch IMU found on many flight controllers; SPI or I²C (SDO picks the I²C address). VDD 1.71–3.6 V, VDDIO 1.2–3.6 V. ASDx/ASCx/OCSB/OSDO are the auxiliary/OIS interface — leave unconnected if unused.
+datasheet = https://www.bosch-sensortec.com/media/boschsensortec/downloads/datasheets/bst-bmi270-ds000.pdf
+package   = LGA-14 3x2.5 P0.5 S4x3 PAD0.475x0.25 IN0.1
+pins      = SDO ASDX ASCX INT1 VDDIO GNDIO GND VDD INT2 OCSB OSDO CSB SCX SDX
+
+# Infineon DPS310 datasheet V1.2 (2020-10-15): Table 2 and Figure 1 (top view:
+# 1–4 down the right, 5–8 up the left, i.e. clockwise). PG-VLGA-8-1, 2.0 × 2.5 mm,
+# 0.65 mm pitch. The datasheet gives no land size: 0.5 × 0.35 mm pads are an
+# estimate — check Infineon's PG-VLGA-8-1 package drawing before ordering boards.
+[DPS310]
+title     = Barometric Pressure Sensor
+category  = Sensors
+desc      = Precise barometer (±0.002 hPa, about ±2 cm) for altitude hold; I²C or SPI, VDD 1.7–3.6 V. Keep the vent hole clear. Pad size is an estimate (the datasheet gives only body size and pitch) — check Infineon's PG-VLGA-8-1 drawing.
+datasheet = https://community.infineon.com/gfawx74859/attachments/gfawx74859/KnowledgeBaseArticles/10104/3/Infineon-DPS310-DataSheet.pdf
+package   = LGA-8 2x2.5 P0.65 S4x0 PAD0.5x0.35 IN0.05 CW
+pins      = GND ~CSB SDI SCK SDO VDDIO GND VDD
+
+# QST 13-52-04 Rev A: Table 5, the 3.1 top view and Figure 7 (PCB footprint):
+# 3 × 3 mm LGA-16, 0.325 × 0.25 mm pads 0.075 mm in from the edge, 0.5 mm pitch.
+[QMC5883L]
+title     = 3-axis Magnetometer (compass)
+category  = Sensors
+desc      = Compass chip used on GPS/compass modules (I²C address 0x0D). VDD 2.16–3.6 V. Needs 0.22 µF between SETP and SETC and 4.7 µF on C1; tie S1 to VDDIO.
+datasheet = https://www.qstcorp.com/upload/pdf/202202/13-52-04%20QMC5883L%20Datasheet%20Rev.%20A(1).pdf
+package   = LGA-16 3x3 P0.5 PAD0.325x0.25 IN0.075
+pins      = SCL VDD NC S1 NC NC NC SETP GND C1 GND SETC VDDIO NC DRDY SDA
+
+# TI SLVSFG5D (March 2022): Figure 6-2 / Table 6-2 (20-pin TSSOP, PW) and
+# Figure 6-1 / Table 6-1 (24-pin VQFN, RGE, 4 × 4 mm, 0.5 mm pitch, 2.45 mm
+# thermal pad tied to ground). The two packages have different pinouts.
+[DRV8300]
+title     = 100-V Three-Phase Gate Driver
+category  = Drivers
+desc      = Drives the six MOSFETs of a brushless-motor ESC from 5–20 V GVDD, with bootstrap high-side supplies (BSTx to SHx capacitors). DRV8300D: INLx non-inverting; DRV8300N: inverted, per MODE on the VQFN.
+datasheet = https://www.ti.com/lit/ds/symlink/drv8300.pdf
+package   = TSSOP-20, VQFN-24 4x4 P0.5 EP2.45
+pins      = INHA INHB INHC INLA INLB INLC GVDD GND GLC GLB GLA SHC GHC BSTC SHB GHB BSTB SHA GHA BSTA
+pins.VQFN-24 = INLA INLB INLC GVDD MODE GND NC NC GLC GLB GLA SHC GHC BSTC SHB GHB BSTB SHA GHA BSTA DT INHA INHB INHC EP:GND
+aliases   = DRV8300D, DRV8300N

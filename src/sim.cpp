@@ -248,7 +248,64 @@ ard::BoardInfo boardInfoFor(const PartDef& d, double vio) {
     return b;
 }
 
+// ---- drone power train ----------------------------------------------------------
+// LiPo pack: 3.5–4.2 V per cell (linear in "charge"), internal resistance from
+// capacity (≈15 mΩ per cell at 1300 mAh), max current = capacity × C rating.
+struct LipoModel {
+    int cells = 4, crate = 75;
+    double mah = 1300, charge = 100, rint = 0.06;
+    explicit LipoModel(const PartInst& p) {
+        auto num = [&](const char* k, double def) { double v = std::atof(p.prop(k).c_str()); return v > 0 ? v : def; };
+        cells = std::clamp((int)num("cells", 4), 1, 12);   // "4S" → 4
+        mah = std::max(50.0, num("capacity", 1300));       // "1300mAh" → 1300 (not milli-)
+        crate = std::max(1, (int)num("crating", 75));
+        std::string ch = p.prop("charge");
+        charge = ch.empty() ? 100 : std::clamp(std::atof(ch.c_str()), 0.0, 100.0);
+        rint = cells * 0.015 * 1300 / mah;
+    }
+    double volts() const { return cells * (3.5 + 0.7 * charge / 100); }
+    double maxAmps() const { return mah / 1000 * crate; }
+};
+
+// Brushless outrunner on a propeller. Ke = Kt = 60 / (2π·Kv); winding resistance
+// ≈ 70 mΩ at 2400 KV (∝ 1/Kv²); propeller torque cq·ω² and thrust ct·ω², set so a
+// 2400 KV motor with a 5" prop on a full 4S pack makes ≈ 31 000 rpm, 44 A, 1.6 kg.
+struct BldcModel {
+    double kv = 2400, ke, r, cq, ct, j;
+    explicit BldcModel(const PartInst& p) {
+        double k = std::atof(p.prop("kv").c_str());
+        kv = std::clamp(k > 0 ? k : 2400, 100.0, 20000.0);
+        double d = std::clamp(std::atof(p.prop("prop").c_str()), 1.0, 30.0);
+        if (p.prop("prop").empty()) d = 5;
+        ke = 60 / (2 * M_PI * kv);
+        r = 0.07 * (2400 / kv) * (2400 / kv);
+        cq = 1.68e-8 * std::pow(d / 5, 5);
+        ct = 1.46e-6 * std::pow(d / 5, 4);
+        j = 2e-5 * std::pow(d / 5, 3);
+    }
+};
+
+constexpr double kEscR = 0.005;
+// Signal → throttle: the average voltage of a logic-level PWM signal over 3.3 V
+// (a flight controller's 0–100 % motor output), with a 5 % arming dead band.
+double escThrottle(double vsig) {
+    double t = std::clamp(vsig / 3.3, 0.0, 1.0);
+    return t < 0.05 ? 0 : (t - 0.05) / 0.95;
+}
+
 }  // namespace
+
+const std::vector<SimQuantity>& simQuantities(const std::string& sim) {
+    static const std::map<std::string, std::vector<SimQuantity>> q = {
+        {"bldc", {{"rpm", "rpm", "rotor speed"}, {"thrust", "g", "propeller thrust in grams"}, {"current", "A", "winding current"}}},
+        {"esc", {{"throttle", "%", "throttle read from SIG"}, {"current", "A", "current drawn from the battery"}}},
+        {"lipo", {{"voltage", "V", "terminal voltage (sags under load)"}, {"current", "A", "current supplied"},
+                  {"minutes", "min", "flight time at this current, using 80 % of the capacity"}, {"percell", "V", "voltage per cell"}}},
+    };
+    static const std::vector<SimQuantity> none;
+    auto it = q.find(sim);
+    return it == q.end() ? none : it->second;
+}
 
 // ---------------------------------------------------------------------------
 // Simulator
@@ -466,6 +523,33 @@ SimResult Simulator::step(const Document& doc, const Connectivity& conn, const s
                     else if (m == "switch") S.cond(Nid(p, "common"), Nid(p, p.prop("position") != "right" ? "a" : "b"), 1 / 0.02);
                     else if (m == "pushbutton") { if (pressed.count(p.id) || p.prop("pressed") == "yes") S.cond(Nid(p, "pin1"), Nid(p, "pin2"), 1 / 0.02); }
                     else if (m == "motor") S.cond(Nid(p, "pin0"), Nid(p, "pin1"), 1 / 10.0);
+                    else if (m == "lipo") {
+                        LipoModel L(p);
+                        S.vsrc(Nid(p, "minus"), Nid(p, "plus"), L.volts(), L.rint);
+                        anySource = true;
+                    } else if (m == "esc") {
+                        // An ESC + brushless motor behaves like a DC drive at throttle × battery voltage: phase A is driven
+                        // to that average voltage above B/C, and the pack supplies throttle × the motor current.
+                        int bp = Nid(p, "bat_plus"), bm = Nid(p, "bat_minus"), sig = Nid(p, "sig"), sg = Nid(p, "gnd");
+                        S.cond(sig, sg, 1 / 10000.0);
+                        S.cond(sg, bm, 1 / 0.05);
+                        double vbat = V(bp) - V(bm), thr = escThrottle(V(sig) - V(sg));
+                        int a = Nid(p, "a"), b = Nid(p, "b"), c = Nid(p, "c");
+                        S.cond(b, bm, 1 / 0.005);
+                        S.cond(c, bm, 1 / 0.005);
+                        if (bp != FLOAT && vbat > 1 && thr > 0) {
+                            S.vsrc(bm, a, thr * vbat, kEscR);
+                            S.cur(bp, bm, thr * ps.D(1));  // what the pack supplies (last step's motor current)
+                        } else S.cond(a, bm, 1 / 1e4);
+                    } else if (m == "bldc") {
+                        BldcModel M(p);
+                        double emf = M.ke * ps.D(0);
+                        int a = Nid(p, "a"), b = Nid(p, "b");
+                        // the drive only pushes current forwards (no regenerative braking)
+                        if (V(a) - V(b) > emf) S.vsrc(b, a, emf, M.r);
+                        else S.cond(a, b, 1 / 1e4);
+                        S.cond(Nid(p, "c"), b, 1 / 1e4);
+                    }
                     else if (m == "buzzer") S.cond(Nid(p, "plus"), Nid(p, "minus"), 1 / 170.0);
                     else if (m == "multimeter") {
                         bool curMode = p.prop("mode").find("Current") != std::string::npos;
@@ -1063,6 +1147,26 @@ SimResult Simulator::step(const Document& doc, const Connectivity& conn, const s
             if (p.def->sim == "capacitor") {
                 int a = nodeOfPin(p, 0), b = nodeOfPin(p, 1);
                 ps.D(0) = (a == FLOAT || b == FLOAT) ? 0 : V(a) - V(b);
+            } else if (p.def->sim == "esc") {
+                int bp = Nid(p, "bat_plus"), bm = Nid(p, "bat_minus");
+                double vbat = V(bp) - V(bm), thr = escThrottle(V(Nid(p, "sig")) - V(Nid(p, "gnd")));
+                double i = (bp != FLOAT && vbat > 1 && thr > 0) ? (thr * vbat - (V(Nid(p, "a")) - V(bm))) / kEscR : 0;
+                ps.D(1) = std::max(0.0, i);
+                ps.D(2) = thr;
+            } else if (p.def->sim == "bldc") {
+                // spin the rotor: torque from the winding current against the propeller's drag (∝ ω²)
+                BldcModel M(p);
+                double va = V(Nid(p, "a")) - V(Nid(p, "b"));
+                double& w = ps.D(0);
+                const int sub = 20;
+                double h = dt / sub, iSum = 0;
+                for (int k = 0; k < sub; k++) {
+                    double i = std::max(0.0, (va - M.ke * w) / M.r);
+                    iSum += i;
+                    double torque = M.ke * i - M.cq * w * w - 2e-4 * (w > 0 ? 1 : 0);
+                    w = std::max(0.0, w + torque / M.j * h);
+                }
+                ps.D(1) = iSum / sub;
             }
         }
         // accumulate brightness (time-weighted over the frame)
@@ -1218,6 +1322,38 @@ SimResult Simulator::step(const Document& doc, const Connectivity& conn, const s
             res.meterText[p.id] = buf;
         } else if (m == "motor") {
             res.activity[p.id] = (float)std::clamp(std::fabs(V(Nid(p, "pin0")) - V(Nid(p, "pin1"))) / 10.0 / 0.3, 0.0, 1.0);
+        } else if (m == "bldc") {
+            BldcModel M(p);
+            double w = ps.D(0), rpm = w * 60 / (2 * M_PI);
+            auto& q = res.quantities[p.id];
+            q["rpm"] = (float)rpm;
+            q["thrust"] = (float)(M.ct * w * w / 9.81 * 1000);  // grams
+            q["current"] = (float)ps.D(1);
+            res.activity[p.id] = (float)std::clamp(rpm / (M.kv * 16.8), 0.0, 1.0);
+        } else if (m == "esc") {
+            double rating = std::max(1.0, parseSI(p.prop("current"), 30));
+            auto& q = res.quantities[p.id];
+            q["throttle"] = (float)(ps.D(2) * 100);
+            q["current"] = (float)(ps.D(2) * ps.D(1));
+            if (ps.D(1) > rating * 1.25) {
+                res.damaged.insert(p.id);
+                snprintf(buf, sizeof buf, "%s: the motor draws %.0f A, more than this ESC's %.0f A rating.", p.label.c_str(), ps.D(1), rating);
+                res.warnings.push_back(buf);
+            }
+        } else if (m == "lipo") {
+            LipoModel L(p);
+            double v = V(Nid(p, "plus")) - V(Nid(p, "minus"));
+            double i = std::max(0.0, (L.volts() - v) / L.rint);
+            auto& q = res.quantities[p.id];
+            q["voltage"] = (float)v;
+            q["current"] = (float)i;
+            q["minutes"] = (float)(i > 0.05 ? L.mah / 1000 * 0.8 / i * 60 : 999);  // using 80 % of the capacity
+            q["percell"] = (float)(v / L.cells);
+            if (i > L.maxAmps()) {
+                res.damaged.insert(p.id);
+                snprintf(buf, sizeof buf, "%s supplies %.0f A, more than %.0f mAh × %dC = %.0f A.", p.label.c_str(), i, L.mah, L.crate, L.maxAmps());
+                res.warnings.push_back(buf);
+            }
         } else if (m == "buzzer") {
             res.activity[p.id] = (float)std::clamp((V(Nid(p, "plus")) - V(Nid(p, "minus"))) / 3.0, 0.0, 1.0);
         } else if (m == "relay") {

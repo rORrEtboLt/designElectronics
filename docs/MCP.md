@@ -68,7 +68,12 @@ Then ask things like:
 | `move_part` | Move, rotate or flip a part in one view. |
 | `place_on_breadboard` | Plug a part in so a given pin sits in a given hole (`a1`…`j30`, rails `tp1`/`tn1`/`bp1`/`bn1`); reports the hole each pin landed in and what it now connects to, and warns about pins on a power rail, off the board or shorted together. |
 | `remove_part` / `remove_wire` | Delete things. |
-| `connect` | Wire two pins (schematic + breadboard by default). Connections count in every view. |
+| `connect` | Wire two pins (schematic + breadboard by default), or many at once with `wires: [["R1.pin1","U1.DIS"], …]`. Connections count in every view. |
+| `measure` | Watch signals over time like an oscilloscope: min/max/mean, `frequency_hz`, duty and a waveform sparkline per signal (`"LED1"`, `"U1.OUT"`, a net, or a part reading such as `"M1.thrust"`, `"BAT1.minutes"`). |
+| `add_spec` / `check_specs` / `remove_spec` | **Living specs**: requirements saved in the design (`LED1` frequency 1.5–2.5 Hz, a pin's swing, `no_damage`…), checked against the simulator right away and shown to the user as a live ✓/✗ checklist that re-checks on every edit. `check_specs {tolerances: true}` also checks every spec with resistors, capacitors and the supply at the edges of their tolerances and reports where it breaks. |
+| `look` | See a view as a PNG picture with every part labelled (breadboard, schematic or PCB), to check the layout the way the user sees it. Works through the app's AI tab. |
+| *(automatic)* | In the app's AI tab, tools that change the layout also return a small picture of the user's view (pass `picture: false` to skip it). |
+| `tidy_wires` | Re-lay a view's wires as right-angle runs around parts; look again afterwards. |
 | `simulate` | Run the simulator: LED brightness, display segments, meter readings, motor activity, damaged parts, warnings, net voltages, plus each board's Serial output and program errors. |
 | `autoroute` | Route the PCB (needs a `pcb_board` part under the components in the PCB view). |
 | `run_drc` | Design rules check. |

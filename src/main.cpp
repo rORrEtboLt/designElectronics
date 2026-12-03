@@ -22,6 +22,8 @@
 #include "history.h"
 #include "logo.h"
 #include "mcp.h"
+#include "packages.h"
+#include "probe.h"
 #include "video.h"
 
 namespace {
@@ -62,6 +64,115 @@ struct TB {
     }
     int net(Connectivity& c, int part, const std::string& p) { return c.netOf(part, pin(part, p)); }
 };
+
+// Probes and living specs: a 555 astable measured over time, specs pass/fail and survive save/load.
+void specTests(int& failures) {
+    printf("Probes and living specs\n");
+    TB t;
+    int u = t.add("timer555"), r1 = t.add("resistor", {{"resistance", "1k"}}), r2 = t.add("resistor", {{"resistance", "68k"}});
+    int c1 = t.add("capacitor_electrolytic", {{"capacitance", "10µF"}}), r3 = t.add("resistor", {{"resistance", "330"}});
+    int led = t.add("led"), bat = t.add("battery");
+    t.wire(bat, "plus", u, "pin8"); t.wire(bat, "plus", u, "pin4"); t.wire(bat, "plus", r1, "pin0");
+    t.wire(r1, "pin1", u, "pin7"); t.wire(r1, "pin1", r2, "pin0"); t.wire(r2, "pin1", u, "pin6");
+    t.wire(u, "pin6", u, "pin2"); t.wire(u, "pin2", c1, "plus"); t.wire(c1, "minus", bat, "minus");
+    t.wire(u, "pin1", bat, "minus"); t.wire(u, "pin3", r3, "pin0"); t.wire(r3, "pin1", led, "anode"); t.wire(led, "cathode", bat, "minus");
+    Connectivity c;
+    c.build(t.d);
+    std::string lbl = t.d.part(led)->label, outRef = t.d.part(u)->label + ".OUT";
+    ProbeRun run = probe(t.d, c, {lbl, outRef}, 4, 0.5);
+    double f = run.traces[0].freq;  // 1.44 / ((1k + 2·68k)·10µF) ≈ 1.05 Hz
+    printf("  555: LED %.2f Hz, duty %.2f, %s\n", f, run.traces[0].duty, run.traces[0].wave.c_str());
+    check(f > 0.85 && f < 1.25, "probe measures the 555 blink frequency", failures);
+    check(run.traces[1].unit == "V" && run.traces[1].max - run.traces[1].min > 5, "probe traces a pin's voltage", failures);
+    Spec sp;
+    sp.signal = lbl;
+    sp.lo = 1.5;
+    sp.hi = 2.5;
+    t.d.specs.push_back(sp);
+    check(!checkSpecs(t.d, c)[0].pass, "a spec fails when the circuit misses it", failures);
+    t.d.part(r2)->props["resistance"] = "33k";
+    t.d.part(r2)->refresh();
+    t.d.touch();
+    Connectivity c2;
+    c2.build(t.d);
+    auto res = checkSpecs(t.d, c2);
+    check(res[0].pass, ("the spec passes after the fix (" + res[0].measured + ")").c_str(), failures);
+    Document back;
+    std::string err;
+    check(back.deserialize(t.d.serialize(), &err) && back.specs.size() == 1 && back.specs[0].hi == 2.5, "specs survive save and load", failures);
+    std::string e2;
+    check(!probeResolve(t.d, c2, "LED9", &e2) && !e2.empty(), "unknown signals are reported", failures);
+    // what-if: ±20% electrolytic + ±5% resistors + ±10% supply push 2.13 Hz past 2.5 Hz
+    StressResult st = stressSpecs(t.d);
+    printf("  tolerances: %s, %d cases, LED %.2f–%.2f Hz, breaks at %s\n", st.axes.c_str(), st.corners, st.specs[0].lo, st.specs[0].hi, st.specs[0].failsAt.c_str());
+    check(st.corners == 12 && !st.specs[0].holds && st.specs[0].hi > 2.5 && st.specs[0].lo < 2.13, "what-if finds the tolerance corner that breaks a spec", failures);
+    t.d.specs[0].lo = 1.2;
+    t.d.specs[0].hi = 3.2;
+    check(stressSpecs(t.d).specs[0].holds, "a spec with margin holds over tolerances", failures);
+}
+
+// Drone power train (LiPo → ESC → brushless motor) and the LGA footprints of the drone chips.
+void droneTests(int& failures) {
+    printf("Drone parts\n");
+    TB t;
+    int bat = t.add("lipo"), esc = t.add("esc"), mot = t.add("bldc_motor"), fc = t.add("flight_controller");
+    t.wire(bat, "plus", esc, "bat_plus"); t.wire(bat, "minus", esc, "bat_minus");
+    t.wire(esc, "a", mot, "a"); t.wire(esc, "b", mot, "b"); t.wire(esc, "c", mot, "c");
+    t.wire(fc, "M1", esc, "sig"); t.wire(fc, "GND", esc, "gnd");
+    auto run = [&](const std::string& outputs) {
+        t.d.part(fc)->props["outputs"] = outputs;
+        t.d.part(fc)->refresh();
+        t.d.touch();
+        Connectivity c;
+        c.build(t.d);
+        std::string m = t.d.part(mot)->label, b = t.d.part(bat)->label, e = t.d.part(esc)->label;
+        return probe(t.d, c, {m + ".rpm", m + ".thrust", m + ".current", b + ".current", e + ".throttle", b + ".voltage"}, 1.5, 1.0);
+    };
+    ProbeRun half = run("M1=PWM:40"), full = run("M1=PWM:100"), off = run("M1=PWM:0");
+    auto last = [](const Trace& tr) { return tr.v.empty() ? 0.f : tr.v.back(); };
+    printf("  40%%: %.0f rpm, %.0f g, motor %.1f A, pack %.2f A; full: %.0f rpm, %.0f g, %.1f A, pack %.2f V\n", last(half.traces[0]),
+           last(half.traces[1]), last(half.traces[2]), last(half.traces[3]), last(full.traces[0]), last(full.traces[1]), last(full.traces[2]),
+           last(full.traces[5]));
+    check(last(off.traces[0]) < 1, "no throttle, no spin", failures);
+    check(last(half.traces[0]) > 8000 && last(full.traces[0]) > last(half.traces[0]) * 1.5, "more throttle spins the motor faster", failures);
+    double ratio = last(half.traces[3]) / (last(half.traces[4]) / 100 * last(half.traces[2]));
+    check(ratio > 0.95 && ratio < 1.05, "the pack supplies throttle × motor current (power balances)", failures);
+    check(last(full.traces[1]) > 1200 && last(full.traces[1]) < 2000, "a 2400 KV motor on a 5\" prop and full 4S makes 1.2–2 kg", failures);
+    check(last(full.traces[5]) < 16.6, "the pack voltage sags under load", failures);
+    check(full.damaged.empty(), "a 30 A ESC handles full throttle on a 5\" prop (36 A burst)", failures);
+    t.d.part(esc)->props["current"] = "20A";
+    t.d.part(esc)->refresh();
+    check(!run("M1=PWM:100").damaged.empty(), "a 20 A ESC at full throttle is overloaded", failures);
+    // LGA land patterns, as the datasheets draw them (pad 1 position, mm)
+    auto pad1 = [](const char* spec) {
+        plib::Package pk;
+        plib::parsePackage(spec, pk);
+        return pk;
+    };
+    plib::Package imu = pad1("LGA-14 3x2.5 P0.5 S4x3 PAD0.475x0.25 IN0.1"), baro = pad1("LGA-8 2x2.5 P0.65 S4x0 PAD0.5x0.35 IN0.05 CW");
+    check(plib::packagePads(imu).size() == 14 && plib::packagePads(baro).size() == 8, "LGA pads are counted from the side counts", failures);
+    std::string err;
+    check(!plib::parsePackage("LGA-14 3x2.5 P0.5 S4x4", imu, &err) && err.find("add up") != std::string::npos, "LGA side counts must add up", failures);
+}
+
+// Text that doesn't fit is cut with "…" in a bounded number of steps (a cutting loop once froze the AI tab).
+void elideTests(int& failures) {
+    printf("Text elision\n");
+    Gfx g;  // no fonts: widths are estimated, the cutting logic is the same
+    std::string longLine;
+    for (int i = 0; i < 4000; i++) longLine += "Wiring R1.pin0 → U1.VCC · ";
+    Uint64 t0 = SDL_GetTicksNS();
+    std::string e = elideText(g, longLine, 12, 200);
+    double ms = (double)(SDL_GetTicksNS() - t0) / 1e6;
+    printf("  100 KB line cut to %zu bytes in %.2f ms\n", e.size(), ms);
+    check(g.textWidth(e, 12) <= 200 && e.size() >= 3 && e.compare(e.size() - 3, 3, "…") == 0, "a long line is cut to fit with …", failures);
+    check(ms < 50, "cutting a 100 KB line is quick", failures);
+    check(elideText(g, "short", 12, 200) == "short", "text that fits is unchanged", failures);
+    std::string tiny = elideText(g, "héllo wörld ünïcode", 12, 1);
+    check(tiny == "…", "no room leaves just …", failures);
+    std::string multi = elideText(g, "line one\nline two", 12, 1000);
+    check(multi.find('\n') == std::string::npos, "newlines become spaces", failures);
+}
 
 // Parts library data (parts/*.txt) and surface-mount pads end to end.
 void partDataTests(int& failures) {
@@ -697,6 +808,9 @@ int selftest() {
     layerTests(failures);
     tidyTests(failures);
     videoTests(failures);
+    specTests(failures);
+    elideTests(failures);
+    droneTests(failures);
     printf(failures ? "\n%d FAILURE(S)\n" : "\nAll tests passed.\n", failures);
     return failures ? 1 : 0;
 }
@@ -804,6 +918,7 @@ struct UiRecorder {
 };
 UiRecorder g_ui;
 std::string g_agentCmd;
+Vec2 g_lastMouse;  // --events: where wheel events happen
 std::string g_animate, g_zoomTo;
 // --animate "max6675.temperature=24:85": sets that property on every part of the type, eased over `seconds`
 std::function<void(double)> makeAnimation(App* app, const std::string& spec, double seconds) {
@@ -1047,9 +1162,15 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
                 e.button.windowID = wid; e.button.button = SDL_BUTTON_LEFT; e.button.down = ev.type == 'd';
                 e.button.clicks = 1; e.button.x = ev.x; e.button.y = ev.y;
             } else if (ev.type == 'm') {
+                g_lastMouse = {ev.x, ev.y};
                 e.type = SDL_EVENT_MOUSE_MOTION;
                 e.motion.windowID = wid; e.motion.x = ev.x; e.motion.y = ev.y;
                 e.motion.state = SDL_BUTTON_LMASK;
+            } else if (ev.type == 'w') {  // "frame:w:dy:0": scroll wheel at the last pointer position
+                e.type = SDL_EVENT_MOUSE_WHEEL;
+                e.wheel.windowID = wid; e.wheel.y = ev.x; e.wheel.x = 0; e.wheel.integer_y = (int)ev.x;
+                e.wheel.mouse_x = g_lastMouse.x; e.wheel.mouse_y = g_lastMouse.y;
+                e.wheel.direction = SDL_MOUSEWHEEL_NORMAL;
             } else if (ev.type == 'k') {
                 e.type = SDL_EVENT_KEY_DOWN;
                 e.key.windowID = wid; e.key.key = (SDL_Keycode)ev.x; e.key.mod = (SDL_Keymod)ev.y; e.key.down = true;
@@ -1147,6 +1268,7 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
             auto msgs = app->agentMessages(running, detected, paths);
             if (!g_shot.aiStarted) {
                 if (!app->agent) app->detectAgents();
+                if (!g_agentCmd.empty()) { app->agentKind = "custom"; app->agentCustomCommand = g_agentCmd; }
                 if (detected) {
                     g_shot.aiStarted = true;
                     app->startAgent(g_shot.ai);

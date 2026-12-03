@@ -145,6 +145,7 @@ public:
     void endScroll();
     void scrollTo(const std::string& id, float y) { scrollY_[hashId(id)] = y; }  // clamped on the next beginScroll
     bool scrollDragging() const { return scrollDrag_; }
+    float scrollPos(const std::string& id) const { auto it = scrollY_.find(hashId(id)); return it == scrollY_.end() ? 0 : it->second; }
 
     // overlays
     void openMenu(Rect anchor, std::vector<MenuItem> items, bool above = false);
@@ -182,6 +183,9 @@ private:
     bool nativeOn_ = false, focusSeen_ = false;  // focused field is edited by `native`; drawn this frame
     std::vector<NativeTextEdit::Field> fieldRects_;
     void startEditing(Rect r, Rect box, bool multiline, float px);
+    size_t selAnchor_ = 0;   // textArea selection runs from selAnchor_ to caret_
+    bool selDrag_ = false;
+    int areaFirst_ = 0;      // textArea: first visible wrapped line
     size_t pressedId_ = 0;
     bool menuJustOpened_ = false;
     std::string pendingCombo_;
@@ -203,3 +207,5 @@ private:
 };
 
 std::vector<std::string> wrapText(Gfx& g, const std::string& t, float px, float width);
+// One line of `t` that fits `width`, ending in "…" when cut. Binary search: ~10 measurements however long `t` is.
+std::string elideText(Gfx& g, const std::string& t, float px, float width, FontFace face = FONT_UI);

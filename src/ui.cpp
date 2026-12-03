@@ -1,5 +1,7 @@
 #include "ui.h"
 
+#include <algorithm>
+#include <cctype>
 #include <cmath>
 
 std::vector<std::string> wrapText(Gfx& g, const std::string& t, float px, float width) {
@@ -28,6 +30,32 @@ std::vector<std::string> wrapText(Gfx& g, const std::string& t, float px, float 
     }
     flushPara(para);
     return lines;
+}
+
+std::string elideText(Gfx& g, const std::string& text, float px, float width, FontFace face) {
+    // one line, and never more than could possibly fit (keeps the measurements short)
+    size_t cap = (size_t)std::max(8.f, width / std::max(1.f, px * 0.25f)) + 8;
+    std::string t;
+    bool cut = false;
+    for (char c : text) {
+        if (t.size() >= cap) { cut = true; break; }
+        t += (c == '\n' || c == '\r' || c == '\t') ? ' ' : c;
+    }
+    if (!cut && g.textWidth(t, px, face) <= width) return t;
+    auto boundary = [&](size_t i) {  // back up to the start of a UTF-8 character
+        while (i > 0 && i < t.size() && ((unsigned char)t[i] & 0xC0) == 0x80) i--;
+        return i;
+    };
+    size_t lo = 0, hi = t.size();  // longest prefix + "…" that fits lies in [lo, hi]
+    while (lo < hi) {
+        size_t mid = boundary((lo + hi + 1) / 2);
+        if (mid <= lo) mid = std::min(hi, lo + 1);
+        if (g.textWidth(t.substr(0, mid) + "…", px, face) <= width) lo = mid;
+        else hi = mid - 1;
+    }
+    lo = boundary(lo);
+    while (lo > 0 && t[lo - 1] == ' ') lo--;
+    return t.substr(0, lo) + "…";
 }
 
 void UI::begin() {
@@ -253,19 +281,7 @@ bool UI::textArea(const std::string& sid, Rect r, std::string& value, const std:
     bool submit = false;
     float px = 14 * s, lineH = 19 * s;
     Rect inner(r.x + 10 * s, r.y + 9 * s, r.w - 20 * s - padRight, r.h - 18 * s);
-    if (!focused && hot && in->released && !scrollDrag_ && r.contains(in->pressPos)) {
-        if (focus_) clearFocus();
-        focus_ = id;
-        focused = true;
-        editBuf_ = value;
-        caret_ = editBuf_.size();
-        startEditing(r, inner, true, px);
-    }
-    if (interactive(r)) fieldRects_.push_back({r, inner, true});
-    if (focused && value != editBuf_ && in->text.empty() && in->keys.empty()) {  // changed by the caller (e.g. cleared after sending)
-        editBuf_ = value, caret_ = std::min(caret_, editBuf_.size());
-        if (nativeOn_) native.setText(value);
-    }
+    int visible = std::max(1, (int)(inner.h / lineH));
     // word wrap: [start, end) byte ranges per visual line
     auto wrap = [&](const std::string& t) {
         std::vector<std::pair<size_t, size_t>> lines;
@@ -292,6 +308,68 @@ bool UI::textArea(const std::string& sid, Rect r, std::string& value, const std:
         }
         return lines;
     };
+    auto lineOf = [&](const std::vector<std::pair<size_t, size_t>>& ls, size_t pos) {
+        size_t li = 0;
+        for (size_t i = 0; i < ls.size(); i++) if (pos >= ls[i].first && pos <= ls[i].second) { li = i; if (pos < ls[i].second) break; }
+        return li;
+    };
+    // byte offset under a point
+    auto hit = [&](Vec2 p) {
+        auto ls = wrap(editBuf_);
+        int li = areaFirst_ + (int)std::floor((p.y - inner.y) / lineH);
+        li = std::clamp(li, 0, (int)ls.size() - 1);
+        auto [a, b] = ls[(size_t)li];
+        size_t pos = a;
+        float prev = 0;
+        while (pos < b) {
+            size_t n = utf8Next(editBuf_, pos);
+            float w = g->textWidth(editBuf_.substr(a, n - a), px);
+            if (p.x < inner.x + (prev + w) / 2) break;  // nearer the left edge of this character
+            prev = w;
+            pos = n;
+        }
+        // a wrapped line ends in the space that broke it: keep the caret on this line
+        if (pos == b && b > a && (size_t)li + 1 < ls.size() && ls[(size_t)li + 1].first == b && editBuf_[b - 1] == ' ') pos = b - 1;
+        return pos;
+    };
+    auto hasSel = [&]() { return selAnchor_ != caret_; };
+    auto selLo = [&]() { return std::min(selAnchor_, caret_); };
+    auto selHi = [&]() { return std::max(selAnchor_, caret_); };
+    auto delSel = [&]() {
+        if (!hasSel()) return false;
+        size_t a = selLo(), b = selHi();
+        editBuf_.erase(a, b - a);
+        caret_ = selAnchor_ = a;
+        return true;
+    };
+    auto insertText = [&](const std::string& t) {
+        delSel();
+        editBuf_.insert(caret_, t);
+        caret_ += t.size();
+        selAnchor_ = caret_;
+    };
+    auto isWord = [](char c) { return (unsigned char)c >= 0x80 || std::isalnum((unsigned char)c) || c == '_'; };
+
+    if (!focused && hot && in->released && !scrollDrag_ && r.contains(in->pressPos)) {
+        if (focus_) clearFocus();
+        focus_ = id;
+        focused = true;
+        editBuf_ = value;
+        areaFirst_ = 0;
+        auto ls = wrap(editBuf_);
+        if ((int)ls.size() > visible) areaFirst_ = (int)ls.size() - visible;
+        caret_ = editBuf_.empty() ? 0 : hit(in->mouse);
+        selAnchor_ = caret_;
+        selDrag_ = false;
+        startEditing(r, inner, true, px);
+    }
+    if (interactive(r)) fieldRects_.push_back({r, inner, true});
+    if (focused && value != editBuf_ && in->text.empty() && in->keys.empty()) {
+        editBuf_ = value;
+        caret_ = std::min(caret_, editBuf_.size());
+        selAnchor_ = std::min(selAnchor_, editBuf_.size());
+        if (nativeOn_) native.setText(value);
+    }
     if (focused) {
         focusSeen_ = true;
         if (in->pressed && !r.contains(in->mouse)) {
@@ -301,38 +379,97 @@ bool UI::textArea(const std::string& sid, Rect r, std::string& value, const std:
         } else if (nativeOn_) {
             native.place(inner);
             int a = native.poll(editBuf_);
-            caret_ = editBuf_.size();
+            caret_ = selAnchor_ = editBuf_.size();
             value = editBuf_;
             if (a == 1) submit = true;
             else if (a == 2 || a == 3) { clearFocus(); focused = false; }
         } else {
-            if (!in->text.empty()) { editBuf_.insert(caret_, in->text); caret_ += in->text.size(); }
+            // mouse: click places the caret, drag selects, double-click selects a word
+            Rect textBox(r.x, r.y, r.w - padRight, r.h);
+            if (in->pressed && textBox.contains(in->mouse) && interactive(r)) {
+                size_t p = hit(in->mouse);
+                if (in->doubleClick) {
+                    size_t a = p, b = p;
+                    while (a > 0 && isWord(editBuf_[a - 1])) a--;
+                    while (b < editBuf_.size() && isWord(editBuf_[b])) b++;
+                    selAnchor_ = a;
+                    caret_ = b;
+                } else {
+                    caret_ = p;
+                    if (!in->shift()) selAnchor_ = p;
+                    selDrag_ = true;
+                }
+            } else if (selDrag_ && in->down) {
+                caret_ = hit(in->mouse);
+                // drag past the top or bottom edge scrolls
+                if (in->mouse.y < inner.y && areaFirst_ > 0) areaFirst_--;
+            } else if (!in->down) selDrag_ = false;
+
+            if (!in->text.empty()) insertText(in->text);
+            bool alt = (in->mods & SDL_KMOD_ALT) != 0;
             for (auto k : in->keys) {
-                if (k == SDLK_BACKSPACE && caret_ > 0) { size_t p = utf8Prev(editBuf_, caret_); editBuf_.erase(p, caret_ - p); caret_ = p; }
-                else if (k == SDLK_DELETE && caret_ < editBuf_.size()) { size_t n = utf8Next(editBuf_, caret_); editBuf_.erase(caret_, n - caret_); }
-                else if (k == SDLK_LEFT) caret_ = utf8Prev(editBuf_, caret_);
-                else if (k == SDLK_RIGHT) caret_ = utf8Next(editBuf_, caret_);
-                else if (k == SDLK_UP || k == SDLK_DOWN) {
+                bool sh = in->shift(), cmd = in->cmd();
+                auto move = [&](size_t to) { caret_ = std::min(to, editBuf_.size()); if (!sh) selAnchor_ = caret_; };
+                auto wordLeft = [&](size_t p) { while (p > 0 && !isWord(editBuf_[p - 1])) p--; while (p > 0 && isWord(editBuf_[p - 1])) p--; return p; };
+                auto wordRight = [&](size_t p) { while (p < editBuf_.size() && !isWord(editBuf_[p])) p++; while (p < editBuf_.size() && isWord(editBuf_[p])) p++; return p; };
+                if (k == SDLK_BACKSPACE) {
+                    if (!delSel() && caret_ > 0) {
+                        size_t p = alt ? wordLeft(caret_) : cmd ? (editBuf_.rfind('\n', caret_ - 1) == std::string::npos ? 0 : editBuf_.rfind('\n', caret_ - 1) + 1) : utf8Prev(editBuf_, caret_);
+                        if (p == caret_) p = utf8Prev(editBuf_, caret_);
+                        editBuf_.erase(p, caret_ - p);
+                        caret_ = selAnchor_ = p;
+                    }
+                } else if (k == SDLK_DELETE) {
+                    if (!delSel() && caret_ < editBuf_.size()) { size_t n = alt ? wordRight(caret_) : utf8Next(editBuf_, caret_); editBuf_.erase(caret_, n - caret_); }
+                    selAnchor_ = caret_;
+                } else if (k == SDLK_LEFT || k == SDLK_RIGHT) {
+                    bool left = k == SDLK_LEFT;
+                    if (!sh && hasSel() && !cmd && !alt) { caret_ = selAnchor_ = left ? selLo() : selHi(); continue; }
+                    if (cmd) {
+                        auto ls = wrap(editBuf_);
+                        auto ln = ls[lineOf(ls, caret_)];
+                        size_t e = ln.second;
+                        if (e > ln.first && e < editBuf_.size() && editBuf_[e - 1] == ' ') e--;
+                        move(left ? ln.first : e);
+                    } else if (alt) move(left ? wordLeft(caret_) : wordRight(caret_));
+                    else move(left ? utf8Prev(editBuf_, caret_) : utf8Next(editBuf_, caret_));
+                } else if (k == SDLK_UP || k == SDLK_DOWN) {
+                    if (cmd) { move(k == SDLK_UP ? 0 : editBuf_.size()); continue; }
                     auto ls = wrap(editBuf_);
-                    size_t li = 0;
-                    for (size_t i = 0; i < ls.size(); i++) if (caret_ >= ls[i].first && caret_ <= ls[i].second) li = i;
+                    size_t li = lineOf(ls, caret_);
+                    if (k == SDLK_UP && li == 0) { move(0); continue; }
+                    if (k == SDLK_DOWN && li + 1 >= ls.size()) { move(editBuf_.size()); continue; }
                     float cx = g->textWidth(editBuf_.substr(ls[li].first, caret_ - ls[li].first), px);
-                    size_t to = k == SDLK_UP ? (li ? li - 1 : 0) : std::min(ls.size() - 1, li + 1);
+                    size_t to = k == SDLK_UP ? li - 1 : li + 1;
                     size_t p = ls[to].first;
                     while (p < ls[to].second && g->textWidth(editBuf_.substr(ls[to].first, utf8Next(editBuf_, p) - ls[to].first), px) <= cx + 2) p = utf8Next(editBuf_, p);
-                    caret_ = p;
+                    move(p);
                 }
-                else if (k == SDLK_HOME) caret_ = 0;
-                else if (k == SDLK_END) caret_ = editBuf_.size();
-                else if (k == SDLK_V && in->cmd()) {
+                else if (k == SDLK_HOME) move(0);
+                else if (k == SDLK_END) move(editBuf_.size());
+                else if (k == SDLK_V && cmd) {
                     char* t = SDL_GetClipboardText();
-                    if (t) { std::string c = t; SDL_free(t); c.erase(std::remove(c.begin(), c.end(), '\r'), c.end()); editBuf_.insert(caret_, c); caret_ += c.size(); }
-                } else if (k == SDLK_A && in->cmd()) caret_ = editBuf_.size();
-                else if (k == SDLK_C && in->cmd()) SDL_SetClipboardText(editBuf_.c_str());
+                    if (t) {
+                        std::string c = t;
+                        SDL_free(t);
+                        c.erase(std::remove(c.begin(), c.end(), '\r'), c.end());
+                        for (auto& ch : c) if (ch == '\t') ch = ' ';
+                        insertText(c);
+                    }
+                } else if (k == SDLK_A && cmd) { selAnchor_ = 0; caret_ = editBuf_.size(); }
+                else if ((k == SDLK_C || k == SDLK_X) && cmd) {
+                    if (hasSel()) {
+                        SDL_SetClipboardText(editBuf_.substr(selLo(), selHi() - selLo()).c_str());
+                        if (k == SDLK_X) delSel();
+                    } else if (k == SDLK_C) SDL_SetClipboardText(editBuf_.c_str());
+                }
                 else if (k == SDLK_RETURN || k == SDLK_KP_ENTER) {
-                    if (in->shift()) { editBuf_.insert(caret_, "\n"); caret_++; }
+                    if (sh || alt) insertText("\n");
                     else submit = true;
-                } else if (k == SDLK_ESCAPE) { clearFocus(); focused = false; break; }
+                } else if (k == SDLK_ESCAPE) {
+                    if (hasSel()) { selAnchor_ = caret_; continue; }
+                    clearFocus(); focused = false; break;
+                }
             }
             value = editBuf_;
         }
@@ -341,10 +478,16 @@ bool UI::textArea(const std::string& sid, Rect r, std::string& value, const std:
     g->strokeRoundRect(r, 8 * s, focused ? 2 * s : std::max(1.f, s), focused ? th.accent : (hot ? mixColor(th.border, th.accent, 0.4f) : th.border));
     const std::string& shown = focused ? editBuf_ : value;
     auto lines = wrap(shown);
-    size_t caretLine = 0;
-    for (size_t i = 0; i < lines.size(); i++) if (caret_ >= lines[i].first && caret_ <= lines[i].second) caretLine = i;
-    int visible = std::max(1, (int)(inner.h / lineH));
-    int first = focused ? std::max(0, (int)caretLine - visible + 1) : 0;
+    size_t caretLine = focused ? lineOf(lines, caret_) : 0;
+    int first = 0;
+    if (focused) {
+        // keep the caret in view, but don't jump while it already is
+        if ((int)caretLine < areaFirst_) areaFirst_ = (int)caretLine;
+        if ((int)caretLine >= areaFirst_ + visible) areaFirst_ = (int)caretLine - visible + 1;
+        areaFirst_ = std::clamp(areaFirst_, 0, std::max(0, (int)lines.size() - visible));
+        if (hot && in->wheelY != 0) areaFirst_ = std::clamp(areaFirst_ - (int)std::round(in->wheelY), 0, std::max(0, (int)lines.size() - visible));
+        first = areaFirst_;
+    }
     bool hadClip = clipping_;
     Rect prevClip = clipStack_;
     Rect clip(r.x + 2 * s, r.y + 2 * s, r.w - 4 * s, r.h - 4 * s);
@@ -357,10 +500,19 @@ bool UI::textArea(const std::string& sid, Rect r, std::string& value, const std:
         for (size_t i = 0; i < pl.size() && (int)i < visible; i++)
             g->text({inner.x, inner.y + lineH * (float)i + lineH / 2}, placeholder.substr(pl[i].first, pl[i].second - pl[i].first), px, th.textDim, 0);
     } else if (!(focused && nativeOn_)) {  // the overlay shows it
-        for (int i = first; i < (int)lines.size() && i < first + visible; i++)
-            g->text({inner.x, inner.y + lineH * (float)(i - first) + lineH / 2}, shown.substr(lines[(size_t)i].first, lines[(size_t)i].second - lines[(size_t)i].first), px, th.text, 0);
+        for (int i = first; i < (int)lines.size() && i < first + visible; i++) {
+            auto [a, b] = lines[(size_t)i];
+            float ly = inner.y + lineH * (float)(i - first);
+            if (focused && hasSel() && selLo() <= b && selHi() > a) {
+                size_t sa = std::max(selLo(), a), sb = std::min(selHi(), b);
+                float x0 = g->textWidth(shown.substr(a, sa - a), px), x1 = g->textWidth(shown.substr(a, sb - a), px);
+                if (selHi() > b) x1 += 4 * s;  // selection runs on past this line
+                g->fillRect({inner.x + x0, ly + 1 * s, std::max(x1 - x0, 2 * s), lineH - 2 * s}, withAlpha(th.accent, 70));
+            }
+            g->text({inner.x, ly + lineH / 2}, shown.substr(a, b - a), px, th.text, 0);
+        }
     }
-    if (focused && !nativeOn_ && (SDL_GetTicks() / 530) % 2 == 0 && !lines.empty()) {
+    if (focused && !nativeOn_ && !hasSel() && (SDL_GetTicks() / 530) % 2 == 0 && !lines.empty()) {
         auto& ln = lines[caretLine];
         float cx = inner.x + g->textWidth(shown.substr(ln.first, std::min(caret_, ln.second) - ln.first), px);
         float cy = inner.y + lineH * (float)((int)caretLine - first);

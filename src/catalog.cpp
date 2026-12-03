@@ -808,6 +808,111 @@ std::vector<Item>& items() {
     sensor("ads1115", "ADS1115 16-bit ADC", "VDD,GND,SCL,SDA,ADDR,ALRT,A0,A1,A2,A3", 1100, 600, rgba(120, 40, 140), "ADS1115", "Four-channel precision ADC (I²C).", "", "");
     sensor("ds3231", "DS3231 Real-Time Clock", "32K,SQW,SCL,SDA,VCC,GND", 1500, 900, rgba(30, 90, 190), "DS3231", "Accurate I²C real-time clock with battery backup.", "", "");
 
+    // ===================== Drones =====================
+    // The power train is simulated as an equivalent DC drive (see LipoModel / BldcModel in sim.cpp):
+    // measure M1.rpm, M1.thrust, ESC1.current, BAT1.voltage, BAT1.minutes or write specs on them.
+    add("bldc_motor", "Brushless Motor (drone)", "Electromechanical", {{"kv", "2400"}, {"prop", "5"}}, [](PartDef& d, const Props& p) {
+        d.labelPrefix = "M";
+        d.valueProp = "kv";
+        d.propDefs = {{"kv", "KV (rpm per volt)", {"1300", "1750", "1950", "2400", "2750", "3600"}},
+                      {"prop", "Propeller (inches)", {"3", "4", "5", "6", "7"}}};
+        const char* ids[3] = {"a", "b", "c"};
+        uint32_t wire[3] = {rgba(30, 30, 30), rgba(30, 30, 30), rgba(30, 30, 30)};
+        for (int i = 0; i < 3; i++) addPin(d, ids[i], std::string(1, (char)('A' + i)), {i * 100.f, 0}, {0, i * 100.f}, {i * 100.f, 0}).square = i == 0;
+        G bb{d.gfx[BB]};
+        for (int i = 0; i < 3; i++) bb.line(i * 100.f, -330, i * 100.f, 0, 22, wire[i]);
+        bb.rect(-230, -400, 660, 90, rgba(40, 40, 44), 0, 0, 20);               // stator base
+        bb.rect(-260, -880, 720, 500, rgba(70, 70, 76), rgba(30, 30, 34), 8, 40);  // bell
+        for (int k = 0; k < 6; k++) bb.rect(-230 + k * 115.f, -860, 60, 460, rgba(95, 95, 102));
+        bb.rect(70, -960, 60, 90, rgba(200, 200, 205));                         // shaft
+        bb.rect(-560, -995, 1320, 40, rgba(30, 30, 34, 200), 0, 0, 20);         // propeller
+        std::string kv = prop(p, "kv", "2400") + "KV";
+        bb.text(100, -640, kv, 70, rgba(230, 230, 235));
+        G sc{d.gfx[SCH]};
+        sc.line(0, 0, 0, -60, SW, INK);
+        sc.line(100, 0, 100, -60, SW, INK);
+        sc.line(200, 0, 200, -60, SW, INK);
+        sc.circle(100, -230, 170, rgba(255, 255, 255), INK, SW);
+        sc.text(100, -250, "M", 100, INK);
+        sc.text(100, -150, "3~", 55, INK);
+        sc.line(0, -60, 30, -100, SW, INK);
+        sc.line(200, -60, 170, -100, SW, INK);
+        G pc{d.gfx[PCB]};
+        pc.rect(-60, -60, 320, 120, 0, SILK, SKW, 20);
+        finish(d, "Brushless Motor", "Outrunner drone motor on a propeller; its three wires go to an ESC (swap any two to reverse it). "
+               "Simulated: speed, current and thrust follow the KV rating and propeller size — measure M1.rpm, M1.thrust (grams) or M1.current.",
+               "bldc", "");
+    });
+    add("esc", "ESC (Electronic Speed Controller)", "Drivers", {{"current", "30A"}}, [](PartDef& d, const Props&) {
+        makeBreakout(d, "ESC", names("BAT+,BAT-,SIG,GND,A,B,C"), 900, 700, rgba(30, 30, 34), "30A", rgba(60, 60, 66));
+        const char* ids[7] = {"bat_plus", "bat_minus", "sig", "gnd", "a", "b", "c"};
+        for (int i = 0; i < 7; i++) d.pins[(size_t)i].id = ids[i];
+        d.propDefs = {{"current", "Rated current", {"12A", "20A", "30A", "45A", "60A"}}};
+        d.valueProp = "current";
+        d.labelPrefix = "ESC";
+        finish(d, "ESC (Electronic Speed Controller)", "Drives one brushless motor from the battery. SIG takes the flight controller's motor output; "
+               "its average level over 3.3 V is the throttle (5 % dead band to arm). Simulated: measure ESC1.throttle or ESC1.current; "
+               "it reports damage above 1.25 × its rating.", "esc", "");
+    });
+    add("lipo", "LiPo Battery Pack", "Power", {{"cells", "4S"}, {"capacity", "1300mAh"}, {"crating", "75C"}, {"charge", "100"}}, [](PartDef& d, const Props& p) {
+        d.labelPrefix = "BAT";
+        d.valueProp = "cells";
+        d.propDefs = {{"cells", "Cells", {"1S", "2S", "3S", "4S", "5S", "6S"}},
+                      {"capacity", "Capacity", {"450mAh", "850mAh", "1300mAh", "1500mAh", "2200mAh", "5000mAh"}},
+                      {"crating", "C rating", {"25C", "45C", "75C", "100C"}},
+                      {"charge", "Charge %", {"0", "25", "50", "75", "100"}}};
+        addPin(d, "minus", "−", {0, 0}, {0, 400}, {0, 0});
+        addPin(d, "plus", "+", {100, 0}, {0, 0}, {100, 0}).square = true;
+        G bb{d.gfx[BB]};
+        bb.line(0, -300, 0, 0, 26, rgba(30, 30, 30));
+        bb.line(100, -300, 100, 0, 26, rgba(210, 40, 40));
+        bb.rect(-120, -420, 340, 130, rgba(235, 190, 30), rgba(160, 120, 10), 6, 20);  // XT60
+        bb.rect(-500, -1050, 1100, 640, rgba(40, 60, 150), rgba(20, 30, 90), 8, 50);
+        bb.rect(-460, -1010, 1020, 160, rgba(230, 230, 235), 0, 0, 10);
+        std::string cells = prop(p, "cells", "4S"), cap = prop(p, "capacity", "1300mAh");
+        bb.text(50, -930, "LiPo " + cells, 90, rgba(30, 40, 90));
+        bb.text(50, -700, cap, 80, rgba(240, 240, 245));
+        bb.text(50, -560, prop(p, "crating", "75C"), 60, rgba(200, 210, 240));
+        G sc{d.gfx[SCH]};
+        sc.line(0, 400, 0, 260, SW, INK);
+        sc.line(100, 0, 100, 140, SW, INK);
+        for (int k = 0; k < 2; k++) {
+            float y = 150 + k * 60.f;
+            sc.line(20, y, 180, y, SW, INK);
+            sc.line(60, y + 25, 140, y + 25, SW * 2, INK);
+        }
+        sc.line(0, 260, 100, 260, SW, INK);
+        sc.text(230, 200, cells, 60, INK);
+        G pc{d.gfx[PCB]};
+        pc.rect(-90, -90, 280, 180, 0, SILK, SKW, 20);
+        finish(d, "LiPo Battery Pack", "Lithium-polymer flight pack with an XT60 plug (balance lead not shown). 3.5–4.2 V per cell from the charge setting, "
+               "with internal resistance, so the voltage sags under load. Simulated: measure BAT1.voltage, BAT1.current, BAT1.percell or "
+               "BAT1.minutes (flight time at that current); it reports damage above capacity × C rating.", "lipo", "");
+    });
+    add("flight_controller", "Flight Controller (F405, 30.5 mm)", "Modules", {{"outputs", "M1=PWM:40,M2=PWM:40,M3=PWM:40,M4=PWM:40"}}, [](PartDef& d, const Props&) {
+        makeModule(d, "F405 FC", names("VBAT,GND,5V,M1,M2,M3,M4,LED"), names("3V3,GND,RX2,TX2,SDA,SCL,BZ+,BZ-"), 300,
+                   rgba(20, 20, 24), "STM32F405", rgba(40, 40, 46));
+        d.labelPrefix = "FC";
+        d.propDefs = {{"outputs", "Motor outputs (PIN=PWM:%)", {}}};
+        finish(d, "Flight Controller (F405, 30.5 mm)", "Generic 30.5 × 30.5 mm flight controller built around an STM32F405 and a 6-axis IMU. "
+               "Pad names vary between boards — check your board's wiring diagram. M1–M4 go to the ESCs' SIG pins; the receiver connects to a "
+               "UART (RX2/TX2). Simulated: M1–M4 output the PWM levels set in \"outputs\" (3.3 V logic), and 5V/3V3 are supplies.",
+               "board", "GND=GND;RAIL 5V=5;RAIL 3V3=3.3;IO=3.3;ROUT=40");
+    });
+    add("elrs_receiver", "RC Receiver (ExpressLRS, CRSF)", "Modules", {}, [](PartDef& d, const Props&) {
+        makeBreakout(d, "ELRS RX", names("GND,5V,TX,RX"), 500, 600, rgba(30, 30, 34), "2.4G", rgba(60, 60, 66));
+        d.labelPrefix = "RX";
+        finish(d, "RC Receiver (ExpressLRS, CRSF)", "Radio-control receiver that sends the pilot's sticks to the flight controller as CRSF serial: "
+               "its TX goes to the FC's RX pad and its RX to the FC's TX, powered from 5 V.", "", "");
+    });
+    add("sg90", "SG90 Micro Servo", "Electromechanical", {}, [](PartDef& d, const Props&) {
+        makeBreakout(d, "SG90", names("GND,+5V,PWM"), 500, 900, rgba(40, 90, 190), "SG90", rgba(30, 60, 150));
+        d.labelPrefix = "SV";
+        finish(d, "SG90 Micro Servo", "9 g hobby servo, 4.8–6 V: brown = GND, red = +5 V, orange = PWM signal (1–2 ms pulses at 50 Hz set 0–180°).", "", "");
+    });
+    sensor("qmc5883l_module", "QMC5883L Compass Module (GY-271)", "VCC,GND,SCL,SDA,DRDY", 700, 600, rgba(30, 90, 190), "5883",
+           "3-axis magnetometer (I²C, address 0x0D) for heading — keep it away from motor and battery wires.", "", "");
+
     // ===================== Displays =====================
     add("seg7_cc", "7-Segment Display (CC)", "Displays", {{"color", "Red"}}, [](PartDef& d, const Props& p) {
         makeSeg7(d, false, ledColorOf(prop(p, "color", "Red")));
