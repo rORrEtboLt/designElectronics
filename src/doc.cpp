@@ -42,6 +42,7 @@ void Document::clear() {
     title = "Untitled";
     author.clear();
     notesText.clear();
+    specs.clear();
     nextId = 1;
     parts.clear();
     wires.clear();
@@ -140,6 +141,20 @@ Json Document::toJson(bool full) const {
     j.set("title", title);
     if (!author.empty()) j.set("author", author);
     if (!notesText.empty()) j.set("notes", notesText);
+    if (!specs.empty()) {
+        Json sa = Json::array();
+        for (auto& sp : specs) {
+            Json o = Json::object();
+            o.set("signal", sp.signal);
+            o.set("check", sp.check);
+            o.set("min", sp.lo);
+            if (sp.hi > 0) o.set("max", sp.hi);
+            if (!sp.note.empty()) o.set("note", sp.note);
+            if (!sp.author.empty()) o.set("author", sp.author);
+            sa.push(o);
+        }
+        j.set("specs", sa);
+    }
     if (full) {
         char buf[64];
         time_t t = time(nullptr);
@@ -277,6 +292,16 @@ bool Document::fromJson(const Json& j, std::string* err) {
     d.title = j["title"].str("Untitled");
     d.author = j["author"].str();
     d.notesText = j["notes"].str();
+    for (auto& o : j["specs"].items()) {
+        Spec sp;
+        sp.signal = o["signal"].str();
+        sp.check = o["check"].str("frequency");
+        sp.lo = o["min"].num(0);
+        sp.hi = o["max"].num(0);
+        sp.note = o["note"].str();
+        sp.author = o["author"].str();
+        if (!sp.signal.empty()) d.specs.push_back(sp);
+    }
     const Json& rj = j["rules"];
     d.rules.traceWidth = rj["traceWidth"].f(24);
     d.rules.clearance = rj["clearance"].f(12);

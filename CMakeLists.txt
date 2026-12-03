@@ -40,6 +40,7 @@ set(DE_SOURCES
   src/export.cpp
   src/examples.cpp
   src/mcp.cpp
+  src/probe.cpp
   src/logo.cpp
   src/history.cpp
   src/app_history.cpp

@@ -78,6 +78,16 @@ struct GitLink {
     std::string branch;  // empty = the repo's default branch
 };
 
+// A living spec: a requirement on a signal, checked against the simulator.
+// check: frequency (Hz), duty (0–1), mean, range (whole trace stays inside), swing (max−min ≥ min).
+struct Spec {
+    std::string signal;          // "LED1", "U1.OUT", a net name
+    std::string check = "frequency";
+    double lo = 0, hi = 0;       // hi ≤ 0 means no upper limit
+    std::string note;            // why: "status LED should blink about twice a second"
+    std::string author;          // "ai" or "you"
+};
+
 class Document {
 public:
     std::string uid;         // stable id of the design (local version history follows it)
@@ -89,6 +99,7 @@ public:
     std::vector<PartInst> parts;
     std::vector<Wire> wires;
     std::vector<Note> notes;
+    std::vector<Spec> specs;  // living specs (probe.h)
     DesignRules rules;
     int revision = 0;        // bumped on every change, used for caches
 

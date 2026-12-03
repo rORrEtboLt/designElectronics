@@ -19,6 +19,9 @@ y axis points down. Breadboard holes are 100 mil apart.
   "title": "LED with battery",
   "author": "Ada",                 // optional
   "notes": "Project description",  // optional
+  "specs": [                        // optional living specs, checked by the simulator
+    { "signal": "LED1", "check": "frequency", "min": 1.5, "max": 2.5, "note": "blinks about twice a second", "author": "ai" }
+  ],                                // check: frequency (Hz), duty (0–1), mean, range, swing, no_damage; no max = no upper limit
   "saved": "2026-10-16T05:36:48Z",
   "github": {                      // optional: where the design is committed on GitHub
     "repo": "octocat/electronics-designs",

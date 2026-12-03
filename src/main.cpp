@@ -22,6 +22,7 @@
 #include "history.h"
 #include "logo.h"
 #include "mcp.h"
+#include "probe.h"
 #include "video.h"
 
 namespace {
@@ -62,6 +63,45 @@ struct TB {
     }
     int net(Connectivity& c, int part, const std::string& p) { return c.netOf(part, pin(part, p)); }
 };
+
+// Probes and living specs: a 555 astable measured over time, specs pass/fail and survive save/load.
+void specTests(int& failures) {
+    printf("Probes and living specs\n");
+    TB t;
+    int u = t.add("timer555"), r1 = t.add("resistor", {{"resistance", "1k"}}), r2 = t.add("resistor", {{"resistance", "68k"}});
+    int c1 = t.add("capacitor_electrolytic", {{"capacitance", "10µF"}}), r3 = t.add("resistor", {{"resistance", "330"}});
+    int led = t.add("led"), bat = t.add("battery");
+    t.wire(bat, "plus", u, "pin8"); t.wire(bat, "plus", u, "pin4"); t.wire(bat, "plus", r1, "pin0");
+    t.wire(r1, "pin1", u, "pin7"); t.wire(r1, "pin1", r2, "pin0"); t.wire(r2, "pin1", u, "pin6");
+    t.wire(u, "pin6", u, "pin2"); t.wire(u, "pin2", c1, "plus"); t.wire(c1, "minus", bat, "minus");
+    t.wire(u, "pin1", bat, "minus"); t.wire(u, "pin3", r3, "pin0"); t.wire(r3, "pin1", led, "anode"); t.wire(led, "cathode", bat, "minus");
+    Connectivity c;
+    c.build(t.d);
+    std::string lbl = t.d.part(led)->label, outRef = t.d.part(u)->label + ".OUT";
+    ProbeRun run = probe(t.d, c, {lbl, outRef}, 4, 0.5);
+    double f = run.traces[0].freq;  // 1.44 / ((1k + 2·68k)·10µF) ≈ 1.05 Hz
+    printf("  555: LED %.2f Hz, duty %.2f, %s\n", f, run.traces[0].duty, run.traces[0].wave.c_str());
+    check(f > 0.85 && f < 1.25, "probe measures the 555 blink frequency", failures);
+    check(run.traces[1].unit == "V" && run.traces[1].max - run.traces[1].min > 5, "probe traces a pin's voltage", failures);
+    Spec sp;
+    sp.signal = lbl;
+    sp.lo = 1.5;
+    sp.hi = 2.5;
+    t.d.specs.push_back(sp);
+    check(!checkSpecs(t.d, c)[0].pass, "a spec fails when the circuit misses it", failures);
+    t.d.part(r2)->props["resistance"] = "33k";
+    t.d.part(r2)->refresh();
+    t.d.touch();
+    Connectivity c2;
+    c2.build(t.d);
+    auto res = checkSpecs(t.d, c2);
+    check(res[0].pass, ("the spec passes after the fix (" + res[0].measured + ")").c_str(), failures);
+    Document back;
+    std::string err;
+    check(back.deserialize(t.d.serialize(), &err) && back.specs.size() == 1 && back.specs[0].hi == 2.5, "specs survive save and load", failures);
+    std::string e2;
+    check(!probeResolve(t.d, c2, "LED9", &e2) && !e2.empty(), "unknown signals are reported", failures);
+}
 
 // Parts library data (parts/*.txt) and surface-mount pads end to end.
 void partDataTests(int& failures) {
@@ -697,6 +737,7 @@ int selftest() {
     layerTests(failures);
     tidyTests(failures);
     videoTests(failures);
+    specTests(failures);
     printf(failures ? "\n%d FAILURE(S)\n" : "\nAll tests passed.\n", failures);
     return failures ? 1 : 0;
 }
@@ -1147,6 +1188,7 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
             auto msgs = app->agentMessages(running, detected, paths);
             if (!g_shot.aiStarted) {
                 if (!app->agent) app->detectAgents();
+                if (!g_agentCmd.empty()) { app->agentKind = "custom"; app->agentCustomCommand = g_agentCmd; }
                 if (detected) {
                     g_shot.aiStarted = true;
                     app->startAgent(g_shot.ai);

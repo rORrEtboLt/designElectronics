@@ -13,6 +13,7 @@
 #include "doc.h"
 #include "gfx.h"
 #include "history.h"
+#include "probe.h"
 #include "tools.h"
 #include "ui.h"
 
@@ -262,6 +263,21 @@ public:
     size_t agentSeen = 0;  // messages already scrolled to
     bool agentWasRunning = false;
     int agentStartRev = 0;
+    Uint64 agentStartTicks = 0;
+    // transcript text selection (byte offsets into the panel's flattened text)
+    size_t aiSelA = 0, aiSelB = 0;
+    bool aiSelecting = false, aiSelAllReq = false, aiPanelDrawn = false;
+    std::string aiSelText;          // what Cmd+C copies while the AI panel shows a selection
+    Rect aiListRect;                // the transcript, for Cmd+A
+    std::set<size_t> aiToolOpen;    // expanded tool-call groups (index of their first message)
+    float aiPrevMax = 0;            // last frame's max scroll, to follow new output only when at the bottom
+    // living specs (probe.h): re-checked shortly after every change
+    std::vector<SpecResult> specRes;
+    int specRev = -1;
+    Uint64 specSeenChange = 0;
+    bool specsOpen = true;
+    void updateSpecs();
+    float drawSpecsCard(Rect r);   // returns the height used
     bool agentsSupported() const;
     void detectAgents();
     void ensureAgentBridge();

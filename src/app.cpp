@@ -822,11 +822,17 @@ void App::handleShortcuts() {
                 case SDLK_N: newDoc(); break;
                 case SDLK_H: if (sh) openHistory(); break;
                 case SDLK_K: if (sh) openCommitSheet(); break;
-                case SDLK_C: copySelection(false); break;
+                case SDLK_C:
+                    if (!aiSelText.empty()) { SDL_SetClipboardText(aiSelText.c_str()); ui.toast("Copied"); }
+                    else copySelection(false);
+                    break;
                 case SDLK_X: copySelection(true); break;
                 case SDLK_V: paste(); break;
                 case SDLK_D: duplicate(); break;
-                case SDLK_A: selectAll(); break;
+                case SDLK_A:
+                    if (aiListRect.w > 0 && aiListRect.contains(in.mouse)) aiSelAllReq = true;  // select the chat under the pointer
+                    else selectAll();
+                    break;
                 case SDLK_R: rotateSelection(sh ? -1 : 1); break;
                 case SDLK_1: setView(BB); break;
                 case SDLK_2: setView(SCH); break;
@@ -1046,6 +1052,8 @@ SDL_AppResult App::iterate() {
         if (in.pressed && rCanvas.contains(in.mouse) && !rRight.contains(in.mouse) && !ui.blocking() && binDrag < 0)
             drawerParts = drawerInspector = drawerLayers = drawerAI = false;
     }
+    if (!aiPanelDrawn) { aiSelText.clear(); aiListRect = Rect(); aiSelecting = false; }
+    aiPanelDrawn = false;
     if (codeOpen && rCode.h > 0) drawCodePanel(rCode);
     drawToolbar();
     if (binDrag >= 0) {

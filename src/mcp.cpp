@@ -33,6 +33,7 @@
 #include "history.h"
 #include "mcp.h"
 #include "net.h"
+#include "probe.h"
 #include "tools.h"
 
 namespace {
@@ -108,7 +109,10 @@ private:
         } else if (ref.isString()) {
             for (auto& p : doc_.parts) if (p.label == ref.str() || std::to_string(p.id) == ref.str()) return p;
         }
-        fail("no part " + ref.dump() + " in the design (use get_design to list parts)");
+        if (ref.isNull()) fail("missing part reference (pass a label such as \"R1\")");
+        std::string have;
+        for (size_t i = 0; i < doc_.parts.size() && i < 30; i++) if (!doc_.parts[i].def->isBreadboard) have += (have.empty() ? "" : ", ") + doc_.parts[i].label;
+        fail("no part " + ref.dump() + " in the design" + (have.empty() ? " (it is empty)" : ". Parts: " + have));
     }
     static int findPin(const PartInst& p, const Json& ref) {
         const auto& pins = p.def->pins;
@@ -263,6 +267,68 @@ private:
     }
 
     static std::string text(const Json& j) { return j.dump(1); }
+
+    // "unknown part type 'ne555'. Did you mean: timer555 (555 Timer)?"
+    static std::string unknownType(const std::string& type) {
+        std::string q = lower(type), out;
+        std::vector<std::string> keys;
+        for (size_t i = 0; i + 3 <= q.size(); i++) if (std::isalnum((unsigned char)q[i])) keys.push_back(q.substr(i, 3));
+        std::vector<std::pair<int, std::string>> scored;
+        std::set<std::string> seen;
+        for (auto& e : partLibrary()) {
+            if (!seen.insert(e.type).second) continue;
+            std::string hay = lower(e.title + " " + e.type);
+            int sc = 0;
+            for (auto& k : keys) if (hay.find(k) != std::string::npos) sc++;
+            for (size_t i = 0; i < q.size();) {  // part numbers: "ne555" shares "555" with "555 Timer"
+                size_t e = i;
+                while (e < q.size() && std::isdigit((unsigned char)q[e])) e++;
+                if (e - i >= 2 && hay.find(q.substr(i, e - i)) != std::string::npos) sc += (int)keys.size();
+                i = e > i ? e : i + 1;
+            }
+            if (sc * 2 >= (int)keys.size() && sc > 0) scored.push_back({-sc, e.type + " (" + e.title + ")"});
+        }
+        std::sort(scored.begin(), scored.end());
+        for (size_t i = 0; i < scored.size() && i < 5; i++) out += (i ? ", " : "") + scored[i].second;
+        return "unknown part type '" + type + "'" + (out.empty() ? " (use list_parts)" : ". Did you mean: " + out + "?");
+    }
+
+    static Json traceJson(const Trace& t) {
+        Json j = Json::object();
+        auto r3 = [](double v) { return std::round(v * 1000) / 1000; };
+        j.set("unit", t.unit);
+        j.set("min", r3(t.min));
+        j.set("max", r3(t.max));
+        j.set("mean", r3(t.mean));
+        if (t.freq > 0) {
+            j.set("frequency_hz", r3(t.freq));
+            j.set("duty", std::round(t.duty * 100) / 100);
+            j.set("cycles_seen", t.cycles);
+        } else j.set("oscillating", false);
+        j.set("waveform", t.wave);
+        return j;
+    }
+    Json specsJson() const {
+        Connectivity c = conn();
+        auto res = checkSpecs(doc_, c);
+        Json arr = Json::array();
+        int pass = 0;
+        for (size_t i = 0; i < doc_.specs.size(); i++) {
+            Json j = Json::object();
+            j.set("index", (int)i);
+            j.set("spec", specDescribe(doc_.specs[i]));
+            j.set("status", res[i].error ? "error" : res[i].pass ? "pass" : "FAIL");
+            j.set("measured", res[i].measured);
+            if (!res[i].wave.empty()) j.set("waveform", res[i].wave);
+            if (!doc_.specs[i].note.empty()) j.set("note", doc_.specs[i].note);
+            arr.push(j);
+            if (res[i].pass) pass++;
+        }
+        Json out = Json::object();
+        out.set("summary", std::to_string(pass) + "/" + std::to_string(doc_.specs.size()) + " specs pass");
+        out.set("specs", arr);
+        return out;
+    }
 };
 
 Json Server::tools() const {
@@ -331,9 +397,10 @@ Json Server::tools() const {
         "Connect two pins with a wire. Connections made in any view count in all views; views without a wire show ratsnest "
         "lines. Default views: schematic and breadboard (use autoroute for PCB traces).",
         schema({{"from_part", partRef}, {"from_pin", pinRef}, {"to_part", partRef}, {"to_pin", pinRef},
+                {"wires", prop("array", "Many connections in one call: [[\"VCC1.plus\", \"U1.VCC\"], [\"R1.pin1\", \"U1.DIS\"], …] "
+                                        "(\"PART.PIN\" pairs). Use instead of from_/to_ fields.")},
                 {"views", prop("array", "Any of breadboard, schematic, pcb")},
-                {"color", prop("string", "Breadboard wire colour, e.g. #dc3232")}},
-               {"from_part", "from_pin", "to_part", "to_pin"}));
+                {"color", prop("string", "Breadboard wire colour, e.g. #dc3232")}}));
     add("remove_wire", "Delete a wire by id (see get_design wires).", schema({{"wire", prop("number", "Wire id")}}, {"wire"}));
     add("simulate",
         "Run the real-time circuit simulator. Returns LED brightness (0–1), multimeter readings, motor/buzzer activity, "
@@ -342,6 +409,30 @@ Json Server::tools() const {
         "{\"code\": \"void setup(){…} void loop(){…}\"}; Serial output and program errors are returned.",
         schema({{"seconds", prop("number", "Simulated time (default 0.5 s)")},
                 {"pressed", prop("array", "Labels of pushbuttons held down during the run")}}));
+    add("measure",
+        "Watch signals over time, like an oscilloscope. Simulates `seconds` after a short start-up and returns for each signal its "
+        "min/max/mean, frequency_hz and duty when it oscillates, and a waveform sparkline. Signals: a part label for its output "
+        "(\"LED1\" brightness, a motor/buzzer's activity), a pin for its net voltage (\"U1.OUT\", \"D1.anode\") or a net name. "
+        "Use it to verify timing (blink rates, PWM) instead of guessing from one simulate snapshot.",
+        schema({{"signals", prop("array", "Signals to watch, e.g. [\"LED1\", \"U1.OUT\", \"C1.plus\"]")},
+                {"seconds", prop("number", "How long to watch (default 2, max 30)")},
+                {"settle", prop("number", "Start-up time ignored first (default 0.5)")},
+                {"pressed", prop("array", "Buttons held down during the run")}},
+               {"signals"}));
+    add("add_spec",
+        "Add a living spec: a requirement the design must keep meeting, saved in the design and checked by the simulator. "
+        "It's checked right away (pass/FAIL with the measured value), shown to the user with a live ✓/✗ in the app, and "
+        "re-checked whenever anyone changes the circuit. Write specs for what the user asked for before or while building, "
+        "then iterate until they pass. Checks: frequency (Hz), duty (0–1), mean, range (every sample inside min–max), "
+        "swing (max−min ≥ min), no_damage (no part overloaded; signal ignored).",
+        schema({{"signal", prop("string", "\"LED1\", \"U1.OUT\", a net name; anything for no_damage")},
+                {"check", prop("string", "frequency, duty, mean, range, swing or no_damage")},
+                {"min", prop("number", "Lower limit")},
+                {"max", prop("number", "Upper limit (omit for none)")},
+                {"note", prop("string", "Why, in the user's words, e.g. \"blinks about twice a second\"")}},
+               {"check"}));
+    add("check_specs", "Check every living spec of the design against the simulator: pass/FAIL, measured value and waveform.", schema({}));
+    add("remove_spec", "Delete a living spec by index (see check_specs).", schema({{"index", prop("number", "Spec index")}}, {"index"}));
     add("autoroute", "Route all PCB connections (two layers with vias). Fit the PCB board around the parts first.", schema({}));
     add("run_drc", "Design rules check of the PCB: clearances, parts off the board, overlaps.", schema({}));
     add("export",
@@ -355,7 +446,7 @@ Json Server::tools() const {
 
 // Tools that change the design get undo checkpoints / redraws in the app.
 Json Server::call(const std::string& name, const Json& a) {
-    static const std::set<std::string> readOnly = {"list_parts", "get_part_info", "get_design", "simulate", "run_drc", "export"};
+    static const std::set<std::string> readOnly = {"list_parts", "get_part_info", "get_design", "simulate", "run_drc", "export", "measure", "check_specs"};
     bool edits = !readOnly.count(name);
     bool replaces = name == "new_design" || name == "open_design" || name == "load_example";
     if (edits && beforeEdit) beforeEdit();
@@ -413,7 +504,7 @@ Json Server::callImpl(const std::string& name, const Json& a) {
     if (name == "get_part_info") {
         std::string type = a["type"].str();
         PartDefPtr d = getPartDef(type, propsFromJson(a["properties"]));
-        if (!d) fail("unknown part type '" + type + "' (use list_parts)");
+        if (!d) fail(unknownType(type));
         Json j = Json::object();
         j.set("type", type);
         j.set("title", d->title);
@@ -514,6 +605,7 @@ Json Server::callImpl(const std::string& name, const Json& a) {
         j.set("title", doc_.title);
         if (!doc_.notesText.empty()) j.set("notes", doc_.notesText);
         if (!path_.empty()) j.set("path", path_);
+        if (!doc_.specs.empty()) j.set("specs", specsJson());
         Json parts = Json::array();
         for (auto& p : doc_.parts) parts.push(partSummary(p));
         j.set("parts", parts);
@@ -551,7 +643,7 @@ Json Server::callImpl(const std::string& name, const Json& a) {
     }
     if (name == "add_part") {
         std::string type = a["type"].str();
-        if (!isKnownType(type)) fail("unknown part type '" + type + "' (use list_parts)");
+        if (!isKnownType(type)) fail(unknownType(type));
         PartDefPtr def = getPartDef(type, propsFromJson(a["properties"]));
         if (!def) fail("invalid properties for " + type);
         Vec2 spots[NUM_VIEWS];
@@ -648,6 +740,95 @@ Json Server::callImpl(const std::string& name, const Json& a) {
         doc_.removePart(p.id);
         Json j = Json::object();
         j.set("removed", l);
+        return j;
+    }
+    if (name == "connect" && a["wires"].isArray()) {
+        Json done = Json::array(), errors = Json::array();
+        for (auto& w : a["wires"].items()) {
+            std::string x = w[(size_t)0].str(), y = w[(size_t)1].str();
+            size_t dx = x.find('.'), dy = y.find('.');
+            if (dx == std::string::npos || dy == std::string::npos) { errors.push("bad pair " + w.dump() + ": use [\"R1.pin0\", \"U1.VCC\"]"); continue; }
+            Json one = Json::object();
+            one.set("from_part", x.substr(0, dx));
+            one.set("from_pin", x.substr(dx + 1));
+            one.set("to_part", y.substr(0, dy));
+            one.set("to_pin", y.substr(dy + 1));
+            if (a.has("views")) one.set("views", a["views"]);
+            if (a.has("color")) one.set("color", a["color"]);
+            try {
+                Json r = callImpl("connect", one);
+                done.push(r["connected"].str() + "  (" + r["net"].str() + ")");
+            } catch (ToolError& e) { errors.push(x + " ↔ " + y + ": " + e.msg); }
+        }
+        Json j = Json::object();
+        j.set("connected", done);
+        if (errors.size()) j.set("errors", errors);
+        return j;
+    }
+    if (name == "measure") {
+        Connectivity c = conn();
+        std::vector<std::string> refs;
+        for (auto& s : a["signals"].items()) {
+            std::string err;
+            if (!probeResolve(doc_, c, s.str(), &err)) fail(err);
+            refs.push_back(s.str());
+        }
+        if (refs.empty()) fail("give signals to watch, e.g. [\"LED1\", \"U1.OUT\"]");
+        std::set<int> pressed;
+        for (auto& b : a["pressed"].items()) pressed.insert(findPart(b).id);
+        double secs = a["seconds"].num(2), settle = a["settle"].num(0.5);
+        ProbeRun run = probe(doc_, c, refs, secs, settle, pressed);
+        Json j = Json::object();
+        j.set("watched_seconds", std::clamp(secs, 0.05, 30.0));
+        Json sig = Json::object();
+        for (auto& t : run.traces) sig.set(t.ref, traceJson(t));
+        j.set("signals", sig);
+        if (!run.damaged.empty()) { Json d = Json::array(); for (auto& x : run.damaged) d.push(x); j.set("damaged", d); }
+        if (!run.warnings.empty()) { Json w = Json::array(); for (auto& x : run.warnings) w.push(x); j.set("warnings", w); }
+        return j;
+    }
+    if (name == "add_spec") {
+        Spec sp;
+        sp.check = lower(a["check"].str("frequency"));
+        static const std::set<std::string> checks = {"frequency", "duty", "mean", "range", "swing", "no_damage"};
+        if (!checks.count(sp.check)) fail("unknown check '" + sp.check + "' (frequency, duty, mean, range, swing, no_damage)");
+        sp.signal = sp.check == "no_damage" ? "circuit" : a["signal"].str();
+        if (sp.check != "no_damage") {
+            std::string err;
+            Connectivity c = conn();
+            if (!probeResolve(doc_, c, sp.signal, &err)) fail(err);
+        }
+        sp.lo = a["min"].num(0);
+        sp.hi = a["max"].num(0);
+        if (sp.check == "range" && sp.hi <= sp.lo) fail("range needs min and max");
+        sp.note = a["note"].str();
+        sp.author = "ai";
+        doc_.specs.push_back(sp);
+        doc_.touch();
+        Json all = specsJson();
+        Json j = all["specs"][doc_.specs.size() - 1];
+        Json out = Json::object();
+        out.set("added", j);
+        out.set("summary", all["summary"]);
+        return out;
+    }
+    if (name == "check_specs") {
+        if (doc_.specs.empty()) {
+            Json j = Json::object();
+            j.set("summary", "no specs yet");
+            j.set("hint", "add_spec records what the circuit must do, e.g. {\"signal\":\"LED1\",\"check\":\"frequency\",\"min\":1.5,\"max\":2.5}");
+            return j;
+        }
+        return specsJson();
+    }
+    if (name == "remove_spec") {
+        int i = a["index"].i(-1);
+        if (i < 0 || i >= (int)doc_.specs.size()) fail("no spec " + a["index"].dump() + " (" + std::to_string(doc_.specs.size()) + " specs)");
+        std::string d = specDescribe(doc_.specs[(size_t)i]);
+        doc_.specs.erase(doc_.specs.begin() + i);
+        doc_.touch();
+        Json j = Json::object();
+        j.set("removed", d);
         return j;
     }
     if (name == "connect") {
@@ -841,8 +1022,9 @@ Json Server::handle(const Json& msg, bool& reply) {
         r.set("instructions", std::string(forward ? "You are connected to the designElectronics app the user has open: every change "
                                                    "appears live on their screen. Start with get_design to see the current design. " : "") +
               "Design electronics: breadboard, schematic and PCB views that share one netlist. Find parts with list_parts, add them "
-              "with add_part, wire pins with connect (or plug parts into a breadboard with place_on_breadboard), check behaviour with "
-              "simulate, then for a PCB add a pcb_board, autoroute, run_drc and export gerber. Save with save_design to a .dez file "
+              "with add_part, wire pins with connect (many at once with its wires list) or plug parts into a breadboard with "
+              "place_on_breadboard. Record what the circuit must do as living specs (add_spec), check behaviour over time with measure, "
+              "and iterate until check_specs passes; then for a PCB add a pcb_board, autoroute, run_drc and export gerber. Save with save_design to a .dez file "
               "the user can open in the designElectronics app.");
         res.set("result", r);
         return res;
