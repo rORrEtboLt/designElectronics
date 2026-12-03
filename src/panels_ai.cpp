@@ -800,7 +800,12 @@ void App::drawAIPanel(Rect r) {
         float cur = ui.scrollPos("ai-chat");
         bool newUser = msgs.size() != agentSeen && msgs.back().role == ChatMsg::R_USER;
         agentSeen = msgs.size();
-        if ((cur >= aiPrevMax - 6 * s && !aiSelecting) || newUser) ui.scrollTo("ai-chat", 1e9f);
+        // Stick to the bottom only when new output arrives while the reader is there; snapping every
+        // frame would swallow the wheel (the snap ran before the wheel and clamped it back).
+        bool grew = total > aiPrevTotal + 0.5f;
+        bool atBottom = cur >= aiPrevMax - 6 * s;
+        if ((grew && atBottom && !aiSelecting && in.wheelY == 0) || newUser) ui.scrollTo("ai-chat", 1e9f);
+        aiPrevTotal = total;
         // dragging a selection past the edges scrolls
         if (aiSelecting && in.down) {
             if (in.mouse.y < inner.y) ui.scrollTo("ai-chat", cur - std::min(30 * s, (inner.y - in.mouse.y) * 0.5f + 2 * s));
@@ -994,6 +999,7 @@ void App::drawAIPanel(Rect r) {
             aiToolOpen.clear();
             selA = selB = 0;
             aiPrevMax = 0;
+            aiPrevTotal = 0;
         }
         fx += bw + 2 * s;
         bw = g.textWidth("Copy chat", 12.5f * s) + 16 * s;

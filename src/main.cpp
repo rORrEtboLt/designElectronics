@@ -852,6 +852,7 @@ struct UiRecorder {
 };
 UiRecorder g_ui;
 std::string g_agentCmd;
+Vec2 g_lastMouse;  // --events: where wheel events happen
 std::string g_animate, g_zoomTo;
 // --animate "max6675.temperature=24:85": sets that property on every part of the type, eased over `seconds`
 std::function<void(double)> makeAnimation(App* app, const std::string& spec, double seconds) {
@@ -1095,9 +1096,15 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
                 e.button.windowID = wid; e.button.button = SDL_BUTTON_LEFT; e.button.down = ev.type == 'd';
                 e.button.clicks = 1; e.button.x = ev.x; e.button.y = ev.y;
             } else if (ev.type == 'm') {
+                g_lastMouse = {ev.x, ev.y};
                 e.type = SDL_EVENT_MOUSE_MOTION;
                 e.motion.windowID = wid; e.motion.x = ev.x; e.motion.y = ev.y;
                 e.motion.state = SDL_BUTTON_LMASK;
+            } else if (ev.type == 'w') {  // "frame:w:dy:0": scroll wheel at the last pointer position
+                e.type = SDL_EVENT_MOUSE_WHEEL;
+                e.wheel.windowID = wid; e.wheel.y = ev.x; e.wheel.x = 0; e.wheel.integer_y = (int)ev.x;
+                e.wheel.mouse_x = g_lastMouse.x; e.wheel.mouse_y = g_lastMouse.y;
+                e.wheel.direction = SDL_MOUSEWHEEL_NORMAL;
             } else if (ev.type == 'k') {
                 e.type = SDL_EVENT_KEY_DOWN;
                 e.key.windowID = wid; e.key.key = (SDL_Keycode)ev.x; e.key.mod = (SDL_Keymod)ev.y; e.key.down = true;

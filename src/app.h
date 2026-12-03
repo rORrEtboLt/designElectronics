@@ -271,6 +271,7 @@ public:
     Rect aiListRect;                // the transcript, for Cmd+A
     std::set<size_t> aiToolOpen;    // expanded tool-call groups (index of their first message)
     float aiPrevMax = 0;            // last frame's max scroll, to follow new output only when at the bottom
+    float aiPrevTotal = 0;          // last frame's transcript height: follow only when it grows
     // living specs (probe.h): re-checked shortly after every change
     std::vector<SpecResult> specRes;
     int specRev = -1;
