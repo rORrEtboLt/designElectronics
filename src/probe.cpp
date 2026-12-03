@@ -39,6 +39,7 @@ int pinByName(const PartInst& p, const std::string& tok) {
 struct Target {
     int part = -1;  // part output
     int net = -1;   // net voltage
+    std::string qty, unit;  // a named reading of the part ("rpm", "thrust"…)
 };
 
 bool resolve(const Document& doc, const Connectivity& c, const std::string& ref, Target& t, std::string* err) {
@@ -46,11 +47,16 @@ bool resolve(const Document& doc, const Connectivity& c, const std::string& ref,
     if (dot != std::string::npos) {
         const PartInst* p = partByLabel(doc, ref.substr(0, dot));
         if (!p) { if (err) *err = "no part '" + ref.substr(0, dot) + "' in the design"; return false; }
-        int pin = pinByName(*p, ref.substr(dot + 1));
+        std::string what = ref.substr(dot + 1);
+        for (auto& q : simQuantities(p->def->sim))
+            if (lower(what) == q.name) { t.part = p->id; t.qty = q.name; t.unit = q.unit; return true; }
+        int pin = pinByName(*p, what);
         if (pin < 0) {
             std::string list;
             for (size_t i = 0; i < p->def->pins.size() && i < 40; i++) list += (i ? ", " : "") + p->def->pins[i].name;
-            if (err) *err = p->label + " has no pin '" + ref.substr(dot + 1) + "' (pins: " + list + ")";
+            std::string readings;
+            for (auto& q : simQuantities(p->def->sim)) readings += (readings.empty() ? "" : ", ") + p->label + "." + q.name + " (" + q.what + ")";
+            if (err) *err = p->label + " has no pin '" + what + "' (pins: " + list + ")" + (readings.empty() ? "" : "; readings: " + readings);
             return false;
         }
         t.net = c.netOf(p->id, pin);
@@ -128,7 +134,7 @@ ProbeRun probe(const Document& doc, const Connectivity& c, const std::vector<std
         Trace t;
         t.ref = refs[i];
         resolve(doc, c, refs[i], targets[i], nullptr);
-        t.unit = targets[i].net >= 0 ? "V" : "";
+        t.unit = targets[i].net >= 0 ? "V" : targets[i].unit;
         run.traces.push_back(t);
     }
     Simulator sim;
@@ -149,7 +155,10 @@ ProbeRun probe(const Document& doc, const Connectivity& c, const std::vector<std
             const Target& g = targets[i];
             float v = 0;
             if (g.net >= 0) v = g.net < (int)r.netVoltage.size() ? (float)r.netVoltage[(size_t)g.net] : 0;
-            else if (g.part >= 0) {
+            else if (!g.qty.empty()) {
+                auto it = r.quantities.find(g.part);
+                if (it != r.quantities.end()) if (auto q = it->second.find(g.qty); q != it->second.end()) v = q->second;
+            } else if (g.part >= 0) {
                 if (auto it = r.brightness.find(g.part); it != r.brightness.end()) { v = it->second; if (t.unit.empty()) t.unit = "brightness"; }
                 else if (auto a = r.activity.find(g.part); a != r.activity.end()) { v = a->second; if (t.unit.empty()) t.unit = "activity"; }
                 else if (auto s = r.segments.find(g.part); s != r.segments.end() && !s->second.empty()) {
@@ -213,7 +222,8 @@ std::vector<SpecResult> checkSpecs(const Document& doc, const Connectivity& c) {
             continue;
         }
         const Trace& t = run.traces[index[s.signal]];
-        const char* u = t.unit == "V" ? " V" : "";
+        std::string unitStr = t.unit == "V" ? " V" : (t.unit.empty() || t.unit == "brightness" || t.unit == "activity") ? "" : (t.unit == "%" ? "%" : " " + t.unit);
+        const char* u = unitStr.c_str();
         r.wave = t.wave;
         if (!t.v.empty()) {
             float lo = std::min(t.min, 0.f), hi = std::max(t.max, lo + 1e-3f);

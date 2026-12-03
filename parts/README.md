@@ -61,6 +61,7 @@ an exposed pad `EP` (or `EP3.1x3.1` for its size), `W` for wide-body SOIC/DIP,
 | Tab | `SOT-89`, `SOT-223`, `SOT-223-5`, `TO-252-2` (DPAK), `TO-252-3`, `TO-263-2` (D2PAK), `TO-263-5`, `TO-263-7` |
 | Two-terminal SMD | `0201` … `2512`, `SOD-123`, `SOD-123F`, `SOD-323`, `SOD-523`, `SOD-128`, `SMA`, `SMB`, `SMC`, `SMAF`, `MINIMELF`, `MELF`, `POWERDI-123` |
 | BGA | `BGA-100 10x10 P0.8` with every ball named (`A1:VDD …`) |
+| LGA | `LGA-14 3x2.5 P0.5 S4x3 PAD0.475x0.25 IN0.1` — lands under the body: `S<a>x<b>` pads down each side / along top and bottom, `PAD<L>x<W>` land size and `IN` inset from the body edge, as the datasheet's land pattern gives them; `CW` for parts numbered clockwise in the top view |
 
 Land patterns come from the JEDEC outlines with IPC-7351 nominal fillets (see
 `src/packages.cpp`). Pin 1 is at the lower left; dual-row packages count along

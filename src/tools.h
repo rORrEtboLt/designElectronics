@@ -33,6 +33,11 @@ struct DrcIssue {
 std::vector<DrcIssue> runDrc(const Document& doc, const Connectivity& conn);
 
 // ---- transient circuit simulator (see sim.cpp) ----
+// Named readings a simulation model reports besides pin voltages: what `measure`
+// and specs can read as "PART.name" (M1.rpm, BAT1.current…).
+struct SimQuantity { const char* name; const char* unit; const char* what; };
+const std::vector<SimQuantity>& simQuantities(const std::string& sim);
+
 struct SimResult {
     bool ran = false;
     std::string message;
@@ -43,6 +48,7 @@ struct SimResult {
     std::map<int, std::vector<float>> segments;  // 7-segment / RGB part id -> per-LED brightness
     std::map<int, std::string> meterText;     // multimeter display
     std::map<int, float> activity;            // motor/buzzer/relay part id -> 0..1
+    std::map<int, std::map<std::string, float>> quantities;  // part id -> named readings ("rpm", "thrust"…), see simQuantities
     std::set<int> damaged;                    // parts beyond their ratings (smoke!)
     std::vector<std::string> warnings;
     // boards running a program (part id ->)

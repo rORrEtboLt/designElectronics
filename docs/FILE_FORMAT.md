@@ -188,6 +188,11 @@ bare flags and `ITEM args` lines. A pin is given by its 1-based number, its name
 | `npn` / `pnp` | `BETA=150;VF=0.65` | Bipolar transistor (pins `B`, `C`, `E`). |
 | `nmos` | `VTH=2` | MOSFET switch (pins `G`, `D`, `S`). |
 | `amp386`, `tl431` | see catalog | Audio amp, shunt reference. |
+| `lipo` | — (props `cells`, `capacity`, `crating`, `charge`) | LiPo pack: 3.5–4.2 V per cell from `charge`, internal resistance ≈ 15 mΩ per cell at 1300 mAh (scaled by capacity); damaged above capacity × C. Readings `voltage`, `current`, `percell`, `minutes`. |
+| `esc` | — (pins `bat_plus bat_minus sig gnd a b c`, prop `current`) | Brushless ESC as a DC drive: phase A sits throttle × battery volts above B/C, the pack supplies throttle × motor current. Throttle = average SIG voltage ÷ 3.3 V with a 5 % arming band. Damaged above 1.25 × its rating. Readings `throttle`, `current`. |
+| `bldc` | — (pins `a b c`, props `kv`, `prop`) | Brushless motor: back-EMF and torque constant 60/(2π·Kv), winding ≈ 70 mΩ at 2400 KV (∝ 1/Kv²), propeller drag and thrust ∝ ω² scaled by diameter (2400 KV + 5" on full 4S ≈ 28 000 rpm, 1.3 kg). Readings `rpm`, `thrust` (g), `current`. |
+
+Readings are what `measure` and specs read as `PART.reading` (`M1.thrust`, `BAT1.minutes`).
 
 Built-in passive models (`resistor`, `capacitor`, `inductor`, `potentiometer`,
 `photocell`, `led`, `diode`, `battery`, `switch`, `pushbutton`, `motor`,

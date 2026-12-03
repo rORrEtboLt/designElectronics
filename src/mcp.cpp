@@ -429,7 +429,9 @@ Json Server::tools() const {
     add("measure",
         "Watch signals over time, like an oscilloscope. Simulates `seconds` after a short start-up and returns for each signal its "
         "min/max/mean, frequency_hz and duty when it oscillates, and a waveform sparkline. Signals: a part label for its output "
-        "(\"LED1\" brightness, a motor/buzzer's activity), a pin for its net voltage (\"U1.OUT\", \"D1.anode\") or a net name. "
+        "(\"LED1\" brightness, a motor/buzzer's activity), a pin for its net voltage (\"U1.OUT\", \"D1.anode\"), a net name, or a part's reading: "
+        "brushless motors M1.rpm / M1.thrust (grams) / M1.current, ESCs ESC1.throttle / ESC1.current, LiPo packs BAT1.voltage / "
+        "BAT1.current / BAT1.percell / BAT1.minutes (flight time). "
         "Use it to verify timing (blink rates, PWM) instead of guessing from one simulate snapshot.",
         schema({{"signals", prop("array", "Signals to watch, e.g. [\"LED1\", \"U1.OUT\", \"C1.plus\"]")},
                 {"seconds", prop("number", "How long to watch (default 2, max 30)")},

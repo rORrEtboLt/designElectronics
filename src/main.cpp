@@ -22,6 +22,7 @@
 #include "history.h"
 #include "logo.h"
 #include "mcp.h"
+#include "packages.h"
 #include "probe.h"
 #include "video.h"
 
@@ -108,6 +109,50 @@ void specTests(int& failures) {
     t.d.specs[0].lo = 1.2;
     t.d.specs[0].hi = 3.2;
     check(stressSpecs(t.d).specs[0].holds, "a spec with margin holds over tolerances", failures);
+}
+
+// Drone power train (LiPo → ESC → brushless motor) and the LGA footprints of the drone chips.
+void droneTests(int& failures) {
+    printf("Drone parts\n");
+    TB t;
+    int bat = t.add("lipo"), esc = t.add("esc"), mot = t.add("bldc_motor"), fc = t.add("flight_controller");
+    t.wire(bat, "plus", esc, "bat_plus"); t.wire(bat, "minus", esc, "bat_minus");
+    t.wire(esc, "a", mot, "a"); t.wire(esc, "b", mot, "b"); t.wire(esc, "c", mot, "c");
+    t.wire(fc, "M1", esc, "sig"); t.wire(fc, "GND", esc, "gnd");
+    auto run = [&](const std::string& outputs) {
+        t.d.part(fc)->props["outputs"] = outputs;
+        t.d.part(fc)->refresh();
+        t.d.touch();
+        Connectivity c;
+        c.build(t.d);
+        std::string m = t.d.part(mot)->label, b = t.d.part(bat)->label, e = t.d.part(esc)->label;
+        return probe(t.d, c, {m + ".rpm", m + ".thrust", m + ".current", b + ".current", e + ".throttle", b + ".voltage"}, 1.5, 1.0);
+    };
+    ProbeRun half = run("M1=PWM:40"), full = run("M1=PWM:100"), off = run("M1=PWM:0");
+    auto last = [](const Trace& tr) { return tr.v.empty() ? 0.f : tr.v.back(); };
+    printf("  40%%: %.0f rpm, %.0f g, motor %.1f A, pack %.2f A; full: %.0f rpm, %.0f g, %.1f A, pack %.2f V\n", last(half.traces[0]),
+           last(half.traces[1]), last(half.traces[2]), last(half.traces[3]), last(full.traces[0]), last(full.traces[1]), last(full.traces[2]),
+           last(full.traces[5]));
+    check(last(off.traces[0]) < 1, "no throttle, no spin", failures);
+    check(last(half.traces[0]) > 8000 && last(full.traces[0]) > last(half.traces[0]) * 1.5, "more throttle spins the motor faster", failures);
+    double ratio = last(half.traces[3]) / (last(half.traces[4]) / 100 * last(half.traces[2]));
+    check(ratio > 0.95 && ratio < 1.05, "the pack supplies throttle × motor current (power balances)", failures);
+    check(last(full.traces[1]) > 1200 && last(full.traces[1]) < 2000, "a 2400 KV motor on a 5\" prop and full 4S makes 1.2–2 kg", failures);
+    check(last(full.traces[5]) < 16.6, "the pack voltage sags under load", failures);
+    check(full.damaged.empty(), "a 30 A ESC handles full throttle on a 5\" prop (36 A burst)", failures);
+    t.d.part(esc)->props["current"] = "20A";
+    t.d.part(esc)->refresh();
+    check(!run("M1=PWM:100").damaged.empty(), "a 20 A ESC at full throttle is overloaded", failures);
+    // LGA land patterns, as the datasheets draw them (pad 1 position, mm)
+    auto pad1 = [](const char* spec) {
+        plib::Package pk;
+        plib::parsePackage(spec, pk);
+        return pk;
+    };
+    plib::Package imu = pad1("LGA-14 3x2.5 P0.5 S4x3 PAD0.475x0.25 IN0.1"), baro = pad1("LGA-8 2x2.5 P0.65 S4x0 PAD0.5x0.35 IN0.05 CW");
+    check(plib::packagePads(imu).size() == 14 && plib::packagePads(baro).size() == 8, "LGA pads are counted from the side counts", failures);
+    std::string err;
+    check(!plib::parsePackage("LGA-14 3x2.5 P0.5 S4x4", imu, &err) && err.find("add up") != std::string::npos, "LGA side counts must add up", failures);
 }
 
 // Text that doesn't fit is cut with "…" in a bounded number of steps (a cutting loop once froze the AI tab).
@@ -765,6 +810,7 @@ int selftest() {
     videoTests(failures);
     specTests(failures);
     elideTests(failures);
+    droneTests(failures);
     printf(failures ? "\n%d FAILURE(S)\n" : "\nAll tests passed.\n", failures);
     return failures ? 1 : 0;
 }

@@ -25,6 +25,10 @@ struct Package {
     float bodyX = 0, bodyY = 0;  // mm, along / across the pin rows
     float epX = 0, epY = 0;      // exposed pad size, mm
     int rows = 0;          // headers: 1 or 2 rows; BGA: rows
+    // LGA: pads per side (left/right, top/bottom), land size, inset from the body edge, clockwise numbering
+    int sideA = 0, sideB = 0;
+    float padLen = 0, padWid = 0, inset = 0;
+    bool cw = false;
 };
 
 bool parsePackage(const std::string& spec, Package& out, std::string* err = nullptr);

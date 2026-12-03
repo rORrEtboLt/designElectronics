@@ -86,6 +86,7 @@ const Family kFamilies[] = {
     {"UQFN",       QUAD,  20, 0.4f,  3.0f,  0,     0.7f,  0,    true},
     {"TQFN",       QUAD,  32, 0.5f,  5.0f,  0,     0.85f, 0,    true},
     {"LFCSP",      QUAD,  32, 0.5f,  5.0f,  0,     0.85f, 0,    true},
+    {"LGA",        QUAD,  16, 0.5f,  3.0f,  0,     0.475f, 0.25f, true}, // lands under the body; size from the datasheet
     {"LQFP",       QUAD,  64, 0.5f, 10.0f,  0,     1.5f,  0,    false},  // MS-026
     {"TQFP",       QUAD,  44, 0.8f, 10.0f,  0,     1.5f,  0,    false},
     {"QFP",        QUAD,  44, 0.8f, 10.0f,  0,     1.5f,  0,    false},
@@ -263,6 +264,18 @@ bool parsePackage(const std::string& spec, Package& p, std::string* err) {
             if (x == std::string::npos) return fail("body size is WxL in mm, e.g. 5x5");
             p.bodyX = (float)std::atof(t.c_str());
             p.bodyY = (float)std::atof(t.c_str() + x + 1);
+        } else if (startsWith(t, "PAD") && t.size() > 3) {  // LGA land size LxW (mm)
+            std::string s = t.substr(3);
+            size_t x = s.find('X');
+            p.padLen = (float)std::atof(s.c_str());
+            p.padWid = x == std::string::npos ? p.padLen : (float)std::atof(s.c_str() + x + 1);
+        } else if (startsWith(t, "IN") && t.size() > 2 && (std::isdigit((unsigned char)t[2]) || t[2] == '.')) {
+            p.inset = (float)std::atof(t.c_str() + 2);
+        } else if (t[0] == 'S' && t.size() > 1 && std::isdigit((unsigned char)t[1]) && t.find('X') != std::string::npos) {
+            p.sideA = std::atoi(t.c_str() + 1);
+            p.sideB = std::atoi(t.c_str() + t.find('X') + 1);
+        } else if (t == "CW") {
+            p.cw = true;
         } else if (t == "STAGGERED" || t == "TAB") {
             // accepted, handled by the layout
         } else {
@@ -276,7 +289,17 @@ bool parsePackage(const std::string& spec, Package& p, std::string* err) {
             else return fail("W is only for SOIC and DIP");
         }
     }
-    if (k == QUAD) {
+    if (p.family == "LGA") {
+        if (p.bodyX <= 0) p.bodyX = p.bodyY;
+        if (p.sideA == 0 && p.sideB == 0) {
+            if (p.n % 4) return fail("LGA with unequal sides needs S<left/right>x<top/bottom>, e.g. S4x3");
+            p.sideA = p.sideB = p.n / 4;
+        }
+        if (2 * (p.sideA + p.sideB) != p.n) return fail("S" + std::to_string(p.sideA) + "x" + std::to_string(p.sideB) + " doesn't add up to " + std::to_string(p.n) + " pads");
+        if (p.padLen <= 0) { p.padLen = fam->padL; p.padWid = fam->padW; }
+        auto span = [&](int n) { return n > 0 ? (n - 1) * p.pitch + p.padWid : 0.f; };
+        if (span(p.sideA) > p.bodyY + 1e-4f || span(p.sideB) > p.bodyX + 1e-4f) return fail("pads don't fit the body");
+    } else if (k == QUAD) {
         if (p.n < 8 || p.n % 4) return fail("quad packages need a multiple of 4 pins");
         int side = p.n / 4;
         if (!fam->noLead) {
@@ -373,7 +396,23 @@ void dualRow(const Package& p, const Family& f, std::vector<Pad>& out) {
     }
 }
 
+// LGA: lands entirely under the body, sized and inset as the datasheet's land
+// pattern gives them. sideA pads down the left and up the right, sideB along the
+// bottom and top; counter-clockwise from the top of the left side, or mirrored (CW).
+void lga(const Package& p, std::vector<Pad>& out) {
+    float L = p.padLen, W = p.padWid;
+    float cx = p.bodyX / 2 - p.inset - L / 2, cy = p.bodyY / 2 - p.inset - L / 2;
+    int i = 0;
+    auto add = [&](float x, float y, Vec2 sz) { out.push_back({std::to_string(++i), "", {p.cw ? -x : x, y}, sz}); };
+    auto off = [&](int k, int n) { return ((float)k - (n - 1) / 2.f) * p.pitch; };
+    for (int k = 0; k < p.sideA; k++) add(-cx, off(k, p.sideA), {L, W});   // left, top → bottom
+    for (int k = 0; k < p.sideB; k++) add(off(k, p.sideB), cy, {W, L});    // bottom, left → right
+    for (int k = 0; k < p.sideA; k++) add(cx, -off(k, p.sideA), {L, W});   // right, bottom → top
+    for (int k = 0; k < p.sideB; k++) add(-off(k, p.sideB), -cy, {W, L});  // top, right → left
+}
+
 void quad(const Package& p, const Family& f, std::vector<Pad>& out) {
+    if (p.family == "LGA") { lga(p, out); return; }
     int side = p.n / 4;
     float W, L = f.padL, c;
     if (f.noLead) {
@@ -764,7 +803,8 @@ void silk(PartDef& d, const Package& p, Kind k, const std::vector<Pad>& pads) {
                     pc.line(sx * ox, sy * oy, sx * (ox - m), sy * oy, SKW, SILK);
                     pc.line(sx * ox, sy * oy, sx * ox, sy * (oy - m), SKW, SILK);
                 }
-            pc.circle(-ox - 25, -oy - 25, 12, SILK);
+            // pin-1 dot on pad 1's corner (top right for clockwise-numbered LGAs)
+            pc.circle(pads.front().pos.x > 0 ? ox + 25 : -ox - 25, -oy - 25, 12, SILK);
             break;
         }
         case TAB: {
