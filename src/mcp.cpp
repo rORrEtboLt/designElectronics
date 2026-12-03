@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <set>
 #include <string>
@@ -513,13 +514,40 @@ Json Server::callImpl(const std::string& name, const Json& a) {
             if (e > i) words.push_back(q.substr(i, e - i));
             i = e + 1;
         }
+        // words people (and agents) search with that parts don't spell out
+        static const std::map<std::string, std::vector<std::string>> synonyms = {
+            {"imu", {"gyro", "accel", "imu", "motion"}},     {"motion", {"gyro", "accel", "motion", "pir"}},
+            {"gyroscope", {"gyro"}},                          {"accelerometer", {"accel"}},
+            {"baro", {"pressure", "barometer", "baro"}},      {"barometer", {"pressure", "barometer"}},
+            {"altitude", {"pressure", "altitude"}},           {"compass", {"compass", "magnet"}},
+            {"magnetometer", {"magnet", "compass"}},          {"esc", {"esc", "speed controller"}},
+            {"brushless", {"brushless", "bldc"}},             {"bldc", {"brushless", "bldc"}},
+            {"lipo", {"lipo", "li-po", "lithium polymer"}},  {"battery", {"battery", "cell", "lipo"}},
+            {"drone", {"drone", "quadcopter", "flight", "multirotor"}}, {"quadcopter", {"drone", "quadcopter", "flight"}},
+            {"servo", {"servo"}},                             {"temperature", {"temperature", "thermo"}},
+            {"distance", {"distance", "ultrasonic", "range", "lidar"}}, {"mcu", {"microcontroller", "mcu"}},
+            {"microcontroller", {"microcontroller", "mcu", "arduino", "esp32", "stm32"}},
+        };
         Json out = Json::array();
         int total = 0;
         for (auto& e : partLibrary()) {
             if (!cat.empty() && lower(e.category) != cat) continue;
             std::string hay = lower(e.title + " " + e.type + " " + e.category);
+            if (!words.empty())
+                if (PartDefPtr d = getPartDef(e.type, e.props)) hay += " " + lower(d->description);
+            auto has = [&](const std::string& w) {  // at the start of a word: "imu" must not match "simulated"
+                for (size_t pos = hay.find(w); pos != std::string::npos; pos = hay.find(w, pos + 1))
+                    if (pos == 0 || !std::isalnum((unsigned char)hay[pos - 1])) return true;
+                return false;
+            };
             bool ok = true;
-            for (auto& w : words) if (hay.find(w) == std::string::npos) ok = false;
+            for (auto& w : words) {
+                bool hit = has(w);
+                if (!hit)
+                    if (auto it = synonyms.find(w); it != synonyms.end())
+                        for (auto& alt : it->second) if (has(alt)) { hit = true; break; }
+                if (!hit) ok = false;
+            }
             if (!ok) continue;
             if (++total > 80) continue;
             Json j = Json::object();
