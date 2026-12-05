@@ -535,6 +535,9 @@ Json Server::callImpl(const std::string& name, const Json& a) {
         for (auto& e : partLibrary()) {
             if (!cat.empty() && lower(e.category) != cat) continue;
             std::string hay = lower(e.title + " " + e.type + " " + e.category);
+            Props mp = mergedProps(e.type, e.props);  // part numbers are searchable too ("NE555")
+            auto pt = mp.find("part");
+            if (pt != mp.end()) hay += " " + lower(pt->second);
             if (!words.empty())
                 if (PartDefPtr d = getPartDef(e.type, e.props)) hay += " " + lower(d->description);
             auto has = [&](const std::string& w) {  // at the start of a word: "imu" must not match "simulated"

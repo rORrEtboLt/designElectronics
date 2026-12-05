@@ -798,7 +798,7 @@ void makeIcDip(PartDef& d, const Props& p) {
 void make555(PartDef& d, const Props& p) {
     (void)p;
     d.title = "555 Timer";
-    d.description = "The classic NE555 timer for oscillators, delays and PWM.";
+    d.description = "The classic NE555 timer for oscillators, delays and PWM. Datasheet: https://www.ti.com/lit/ds/symlink/ne555.pdf";
     d.valueProp = "part";
     d.propDefs = {{"part", "Part #", {"NE555", "LM555", "TLC555"}}};
     makeDip(d, 8, "555", {"GND", "TRIG", "OUT", "RESET", "CTRL", "THR", "DIS", "VCC"});
