@@ -119,9 +119,10 @@ void simplifyWire(std::vector<Vec2>& pts) {
     pts = out;
 }
 
-bool pinNameIs(const std::string& name, std::initializer_list<const char*> names) {
+bool pinNameIs(std::string name, std::initializer_list<const char*> names) {
+    for (size_t at; (at = name.find("\xE2\x88\x92")) != std::string::npos;) name.replace(at, 3, "-");  // U+2212 minus sign
     std::string n;
-    for (char ch : name) if (ch != ' ' && ch != '_' && ch != '-') n += (char)std::toupper((unsigned char)ch);
+    for (char ch : name) if (ch != ' ' && ch != '_' && !(ch == '-' && name.size() > 1)) n += (char)std::toupper((unsigned char)ch);
     for (const char* x : names) if (n == x) return true;
     return false;
 }
@@ -132,9 +133,14 @@ uint32_t autoWireColor(const Document& doc, const Wire& w) {
     for (auto& e : w.ends) {
         const PartInst* p = e.attached() ? doc.part(e.part) : nullptr;
         if (!p || e.pin >= (int)p->def->pins.size()) continue;
-        const std::string& nm = p->def->pins[(size_t)e.pin].name;
-        if (pinNameIs(nm, {"GND", "VSS", "0V", "AGND", "DGND", "V-", "-", "GROUND"})) gnd = true;
-        else if (pinNameIs(nm, {"VCC", "VDD", "5V", "3V3", "3.3V", "VIN", "V+", "+", "VBAT", "VBUS", "+5V", "+3V3", "+3.3V", "VS", "+VS"})) pwr = true;
+        const PinDef& pin = p->def->pins[(size_t)e.pin];
+        const std::string& nm = pin.name;
+        // breadboard rails: tp/bp are the + rails, tn/bn the − rails
+        bool railPlus = p->def->isBreadboard && (pin.id.rfind("tp", 0) == 0 || pin.id.rfind("bp", 0) == 0);
+        bool railMinus = p->def->isBreadboard && (pin.id.rfind("tn", 0) == 0 || pin.id.rfind("bn", 0) == 0);
+        if (railMinus || pinNameIs(nm, {"GND", "VSS", "0V", "AGND", "DGND", "V-", "-", "GROUND", "MINUS"}) || pinNameIs(pin.id, {"MINUS", "GND", "NEG"})) gnd = true;
+        else if (railPlus || pinNameIs(nm, {"VCC", "VDD", "5V", "3V3", "3.3V", "VIN", "V+", "+", "VBAT", "VBUS", "+5V", "+3V3", "+3.3V", "VS", "+VS", "PLUS"}) ||
+                 pinNameIs(pin.id, {"PLUS", "VCC", "POS"})) pwr = true;
         else if (p->def->netProp.size() && p->prop(p->def->netProp) == "GND") gnd = true;
     }
     if (gnd) return rgba(40, 40, 40);
@@ -819,7 +825,7 @@ std::vector<MenuItem> App::contextMenu(const Hit& h) {
         m.push_back(item("Send to Back", [this]() { bringToFront(false); }));
         m.push_back(item("Export Part Definition…", [this]() { exportFile("part"); }));
         if (const PartInst* hp = doc.part(h.part)) {
-            if (canTakeLook(*hp)) m.push_back(item("Use a Fritzing Look…", [this]() { importFritzingDialog(true); }));
+            if (canTakeLook(*hp)) m.push_back(item("Use a Part Look (.fzpz)…", [this]() { importFritzingDialog(true); }));
             if (!hp->skin.empty()) m.push_back(item("Use Own Look", [this]() { removeLook(selParts); }));
         }
         if (const PartInst* hp = doc.part(h.part))

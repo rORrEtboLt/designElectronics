@@ -13,7 +13,7 @@ void App::importFritzing(const std::string& path) {
     bool asLook = fritzingAsLook;
     fritzingAsLook = false;
     if (!loadFritzingPart(path, fz, &err)) {
-        ui.dialog("Could not import the Fritzing part", {err}, {});
+        ui.dialog("Could not import the part", {err}, {});
         return;
     }
     std::set<int> targets;
@@ -26,7 +26,7 @@ void App::importFritzing(const std::string& path) {
     if (targets.empty()) { addFritzingPart(fz); return; }
     const PartInst* first = doc.part(*targets.begin());
     std::string who = targets.size() == 1 ? first->label + " (" + first->def->title + ")" : std::to_string(targets.size()) + " selected parts";
-    ui.dialog("Fritzing part: " + fz.title,
+    ui.dialog("Part file: " + fz.title,
               {"Use its breadboard drawing as the look of " + who + "? The part keeps its simulation, schematic and PCB footprint.",
                "Or add it to the parts bin as a new part (breadboard and schematic only, not simulated)."},
               {{"Add as New Part", [this, fz]() { addFritzingPart(fz); }, false},
@@ -68,8 +68,8 @@ void App::applyFritzingLook(const FzPart& fz, const std::set<int>& parts) {
     for (auto& f : failed) lines.push_back(f);
     for (auto& w : fz.warnings) lines.push_back("Note: " + w + ".");
     lines.push_back("Artwork" + (fz.author.empty() ? std::string() : " by " + fz.author) + " from " + fz.file +
-                    ". Fritzing parts are usually CC BY-SA: credit the author if you share the design. Part ▸ Use Own Look undoes this.");
-    ui.dialog("Fritzing look applied", lines, {});
+                    ". Community part drawings are often CC BY-SA: credit the author if you share the design. Part ▸ Use Own Look undoes this.");
+    ui.dialog("Part look applied", lines, {});
 }
 
 void App::addFritzingPart(const FzPart& fz) {

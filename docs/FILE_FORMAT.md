@@ -65,7 +65,7 @@ visual (the part still connects, simulates and exports).
 
 A skin replaces a part's breadboard drawing and breadboard pin positions and
 nothing else: type, properties, simulation, schematic and PCB footprint stay
-the part's own. Skins come from Fritzing parts (Part ▸ Use a Fritzing Look…),
+the part's own. Skins come from .fzpz part files (Part ▸ Use a Part Look (.fzpz)…),
 converted to primitives on import so no SVG renderer is needed to open the file.
 
 ```jsonc

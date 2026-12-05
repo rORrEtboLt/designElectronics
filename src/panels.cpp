@@ -66,7 +66,7 @@ std::vector<MenuItem> App::fileMenu() {
         MenuItem::sep(),
         sub("Export", exp),
         item("Import Part (.dezpart)…", [this]() { importPartDialog(); }),
-        item("Import Fritzing Part (.fzpz)…", [this]() { importFritzingDialog(false); }),
+        item("Import Part (.fzpz)…", [this]() { importFritzingDialog(false); }),
     };
 #if !defined(SDL_PLATFORM_IOS) && !defined(SDL_PLATFORM_ANDROID)
     m.push_back(MenuItem::sep());
@@ -111,7 +111,7 @@ std::vector<MenuItem> App::partMenu() {
         item("Export Part Definition…", [this]() { exportFile("part"); }, "", selParts.size() == 1),
         item("Import Part…", [this]() { importPartDialog(); }),
         MenuItem::sep(),
-        item("Use a Fritzing Look…", [this]() { importFritzingDialog(true); }, "", lookable),
+        item("Use a Part Look (.fzpz)…", [this]() { importFritzingDialog(true); }, "", lookable),
         item("Use Own Look", [this]() { removeLook(selParts); }, "", skinned),
     };
 }

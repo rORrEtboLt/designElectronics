@@ -1353,7 +1353,7 @@ bool parseFritzingPart(const std::map<std::string, std::string>& files, FzPart& 
     const std::string* fzp = nullptr;
     std::string fzpName;
     for (auto& kv : files) if (endsWithI(kv.first, ".fzp")) { fzp = &kv.second; fzpName = kv.first; break; }
-    if (!fzp) { if (err) *err = "No Fritzing part description (.fzp) in this file."; return false; }
+    if (!fzp) { if (err) *err = "No part description (.fzp) in this file."; return false; }
     XNode mod;
     XmlReader rd(*fzp);
     if (!rd.parse(mod) || mod.local() != "module") { if (err) *err = "The part description (.fzp) could not be read."; return false; }
@@ -1471,7 +1471,7 @@ PartDef fritzingPartDef(const FzPart& fz) {
     d.title = fz.title;
     d.category = "Custom";
     d.description = fz.description;
-    if (!fz.author.empty()) d.description += (d.description.empty() ? "" : " ") + std::string("Fritzing part by ") + fz.author + ".";
+    if (!fz.author.empty()) d.description += (d.description.empty() ? "" : " ") + std::string("Part drawing by ") + fz.author + ".";
     d.description += " Imported from " + fz.file + " — breadboard drawing and connections only (no simulation, no PCB footprint).";
     d.labelPrefix = fz.label;
     d.views = (1u << BB) | (1u << SCH);
@@ -1543,7 +1543,7 @@ bool makeFritzingSkin(const FzPart& fz, const PartDef& base, PartSkin& out, std:
         ours.push_back({(int)i, pinKeys(base.pins[i].name, base.pins[i].id), base.pins[i].pos[BB]});
     std::vector<const FzConnector*> theirs;
     for (auto& c : fz.conns) if (c.hasBB) theirs.push_back(&c);
-    if (theirs.empty()) { if (report) *report = "The Fritzing drawing has no connector positions."; return false; }
+    if (theirs.empty()) { if (report) *report = "The part drawing has no connector positions."; return false; }
     std::vector<std::vector<std::string>> theirKeys;
     for (auto* c : theirs) theirKeys.push_back(pinKeys(c->name, c->id));
 
@@ -1637,7 +1637,7 @@ bool makeFritzingSkin(const FzPart& fz, const PartDef& base, PartSkin& out, std:
     out.title = fz.title;
     out.source = fz.file + (fz.url.empty() ? "" : " (" + fz.url + ")");
     out.author = fz.author;
-    out.license = "Fritzing part artwork — check its license (Fritzing core parts are CC BY-SA)";
+    out.license = "Part artwork — check its license (community parts are often CC BY-SA)";
     auto tf = [&](Vec2 p) { return rotQ(p, bestRot) + bestOff; };
     for (Prim p : fz.bbGfx) {
         if (p.kind == Prim::RECT) {

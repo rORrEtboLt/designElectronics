@@ -424,7 +424,7 @@ void App::importFritzingDialog(bool asLook) {
     webPickFile(".fzpz,.fzp");
     return;
 #endif
-    static const SDL_DialogFileFilter f[] = {{"Fritzing part", "fzpz;fzp"}};
+    static const SDL_DialogFileFilter f[] = {{"Part file (.fzpz)", "fzpz;fzp"}};
     auto* ctx = new DialogCtx{this, [this](const std::string& p) { importFritzing(p); }, nullptr};
     SDL_ShowOpenFileDialog(dialogCallback, ctx, win, f, 1, documentsDir().c_str(), false);
 }
