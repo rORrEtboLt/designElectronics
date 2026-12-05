@@ -60,6 +60,7 @@ set(DE_SOURCES
   src/fritzing.cpp
   src/app_fritzing.cpp
   src/demo.cpp
+  src/partmodels.cpp
 )
 
 # Parts library data (parts/*.txt), compiled in.
