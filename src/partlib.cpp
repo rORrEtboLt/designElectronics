@@ -91,11 +91,13 @@ void PartDef::computeBounds() {
                 case Prim::CIRCLE: case Prim::ARC: add(p.a - Vec2(p.r + hw, p.r + hw)); add(p.a + Vec2(p.r + hw, p.r + hw)); break;
                 case Prim::TEXT: {
                     float tw = p.size * 0.6f * (float)p.text.size();
-                    float x0 = p.align == 0 ? p.a.x : p.align == 1 ? p.a.x - tw / 2 : p.a.x - tw;
-                    add({x0, p.a.y - p.size / 2}); add({x0 + tw, p.a.y + p.size / 2});
+                    float x0 = p.align == 0 ? 0 : p.align == 1 ? -tw / 2 : -tw;
+                    float ca = std::cos(p.a0 * (float)M_PI / 180), sa = std::sin(p.a0 * (float)M_PI / 180);
+                    for (Vec2 q : {Vec2(x0, -p.size / 2), Vec2(x0 + tw, -p.size / 2), Vec2(x0, p.size / 2), Vec2(x0 + tw, p.size / 2)})
+                        add(p.a + Vec2(q.x * ca - q.y * sa, q.x * sa + q.y * ca));  // turned text (a0)
                     break;
                 }
-                case Prim::POLY: for (auto& q : p.pts) add(q); break;
+                case Prim::POLY: case Prim::MESH: for (auto& q : p.pts) add(q); break;
             }
         }
         if (inView(v)) {
@@ -1508,8 +1510,67 @@ static const char* kindName(Prim::Kind k) {
         case Prim::TEXT: return "text";
         case Prim::POLY: return "poly";
         case Prim::ARC: return "arc";
+        case Prim::MESH: return "mesh";
     }
     return "line";
+}
+
+Json primsToJson(const std::vector<Prim>& prims) {
+    Json arr = Json::array();
+    for (auto& p : prims) {
+        Json o = Json::object();
+        o.set("k", kindName(p.kind));
+        switch (p.kind) {
+            case Prim::LINE: o.set("a", vec(p.a)); o.set("b", vec(p.b)); break;
+            case Prim::RECT: o.set("a", vec(p.a)); o.set("b", vec(p.b)); if (p.r > 0) o.set("r", p.r); break;
+            case Prim::CIRCLE: o.set("c", vec(p.a)); o.set("r", p.r); break;
+            case Prim::ARC: o.set("c", vec(p.a)); o.set("r", p.r); o.set("a0", p.a0); o.set("a1", p.a1); break;
+            case Prim::TEXT:
+                o.set("at", vec(p.a)); o.set("text", p.text); o.set("size", p.size); o.set("align", p.align);
+                if (p.a0 != 0) o.set("rot", p.a0);
+                break;
+            case Prim::POLY: { Json pts = Json::array(); for (auto& q : p.pts) pts.push(vec(q)); o.set("pts", pts); break; }
+            case Prim::MESH: {  // flat x,y list, 0.1 mil steps: imported artwork can have many triangles
+                Json pts = Json::array();
+                for (auto& q : p.pts) { pts.push(Json(std::round(q.x * 10) / 10)); pts.push(Json(std::round(q.y * 10) / 10)); }
+                o.set("tris", pts);
+                break;
+            }
+        }
+        if (p.w > 0) o.set("w", p.w);
+        if (p.stroke & 0xFF) o.set("stroke", colorToHex(p.stroke));
+        if (p.fill & 0xFF) o.set("fill", colorToHex(p.fill));
+        if (p.tag) o.set("tag", p.tag);
+        arr.push(o);
+    }
+    return arr;
+}
+
+std::vector<Prim> primsFromJson(const Json& arr) {
+    std::vector<Prim> out;
+    for (auto& o : arr.items()) {
+        Prim p;
+        std::string k = o["k"].str();
+        if (k == "line") { p.kind = Prim::LINE; p.a = vecOf(o["a"]); p.b = vecOf(o["b"]); }
+        else if (k == "rect") { p.kind = Prim::RECT; p.a = vecOf(o["a"]); p.b = vecOf(o["b"]); p.r = o["r"].f(); }
+        else if (k == "circle") { p.kind = Prim::CIRCLE; p.a = vecOf(o["c"]); p.r = o["r"].f(); }
+        else if (k == "arc") { p.kind = Prim::ARC; p.a = vecOf(o["c"]); p.r = o["r"].f(); p.a0 = o["a0"].f(); p.a1 = o["a1"].f(); }
+        else if (k == "text") { p.kind = Prim::TEXT; p.a = vecOf(o["at"]); p.text = o["text"].str(); p.size = o["size"].f(60); p.align = o["align"].i(1); p.a0 = o["rot"].f(); }
+        else if (k == "poly") { p.kind = Prim::POLY; for (auto& q : o["pts"].items()) p.pts.push_back(vecOf(q)); }
+        else if (k == "mesh") {
+            p.kind = Prim::MESH;
+            const Json& t = o["tris"];
+            for (size_t i = 0; i + 1 < t.size(); i += 2) p.pts.push_back({t[i].f(), t[i + 1].f()});
+            p.pts.resize(p.pts.size() / 3 * 3);
+        }
+        else continue;
+        p.w = o["w"].f();
+        p.stroke = o.has("stroke") ? parseColor(o["stroke"].str()) : 0;
+        p.fill = o.has("fill") ? parseColor(o["fill"].str()) : 0;
+        p.tag = o["tag"].i();
+        out.push_back(p);
+    }
+    return out;
 }
 
 Json partDefToJson(const PartDef& d) {
@@ -1567,24 +1628,7 @@ Json partDefToJson(const PartDef& d) {
     j.set("holes", holes);
     Json gfx = Json::object();
     for (int v = 0; v < NUM_VIEWS; v++) {
-        Json arr = Json::array();
-        for (auto& p : d.gfx[v]) {
-            Json o = Json::object();
-            o.set("k", kindName(p.kind));
-            switch (p.kind) {
-                case Prim::LINE: o.set("a", vec(p.a)); o.set("b", vec(p.b)); break;
-                case Prim::RECT: o.set("a", vec(p.a)); o.set("b", vec(p.b)); if (p.r > 0) o.set("r", p.r); break;
-                case Prim::CIRCLE: o.set("c", vec(p.a)); o.set("r", p.r); break;
-                case Prim::ARC: o.set("c", vec(p.a)); o.set("r", p.r); o.set("a0", p.a0); o.set("a1", p.a1); break;
-                case Prim::TEXT: o.set("at", vec(p.a)); o.set("text", p.text); o.set("size", p.size); o.set("align", p.align); break;
-                case Prim::POLY: { Json pts = Json::array(); for (auto& q : p.pts) pts.push(vec(q)); o.set("pts", pts); break; }
-            }
-            if (p.w > 0) o.set("w", p.w);
-            if (p.stroke & 0xFF) o.set("stroke", colorToHex(p.stroke));
-            if (p.fill & 0xFF) o.set("fill", colorToHex(p.fill));
-            if (p.tag) o.set("tag", p.tag);
-            arr.push(o);
-        }
+        Json arr = primsToJson(d.gfx[v]);
         gfx.set(viewKey(v), arr);
     }
     j.set("graphics", gfx);
@@ -1638,23 +1682,79 @@ bool partDefFromJson(const Json& j, PartDef& d, std::string* err) {
     for (auto& h : j["holes"].items()) d.holes.push_back({vecOf(h["at"]), h["diameter"].f(125)});
     const Json& gfx = j["graphics"];
     for (int v = 0; v < NUM_VIEWS; v++) {
-        for (auto& o : gfx[viewKey(v)].items()) {
-            Prim p;
-            std::string k = o["k"].str();
-            if (k == "line") { p.kind = Prim::LINE; p.a = vecOf(o["a"]); p.b = vecOf(o["b"]); }
-            else if (k == "rect") { p.kind = Prim::RECT; p.a = vecOf(o["a"]); p.b = vecOf(o["b"]); p.r = o["r"].f(); }
-            else if (k == "circle") { p.kind = Prim::CIRCLE; p.a = vecOf(o["c"]); p.r = o["r"].f(); }
-            else if (k == "arc") { p.kind = Prim::ARC; p.a = vecOf(o["c"]); p.r = o["r"].f(); p.a0 = o["a0"].f(); p.a1 = o["a1"].f(); }
-            else if (k == "text") { p.kind = Prim::TEXT; p.a = vecOf(o["at"]); p.text = o["text"].str(); p.size = o["size"].f(60); p.align = o["align"].i(1); }
-            else if (k == "poly") { p.kind = Prim::POLY; for (auto& q : o["pts"].items()) p.pts.push_back(vecOf(q)); }
-            else continue;
-            p.w = o["w"].f();
-            p.stroke = o.has("stroke") ? parseColor(o["stroke"].str()) : 0;
-            p.fill = o.has("fill") ? parseColor(o["fill"].str()) : 0;
-            p.tag = o["tag"].i();
-            d.gfx[v].push_back(p);
-        }
+        d.gfx[v] = primsFromJson(gfx[viewKey(v)]);
     }
     d.computeBounds();
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// Skins: borrowed breadboard looks
+// ---------------------------------------------------------------------------
+
+namespace {
+std::map<std::string, PartSkin> g_skins;
+struct SkinCacheEntry { PartDefPtr base, skinned; };
+std::map<std::pair<const PartDef*, std::string>, SkinCacheEntry> g_skinCache;
+}  // namespace
+
+void registerSkin(const PartSkin& skin) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    g_skins[skin.id] = skin;
+    for (auto it = g_skinCache.begin(); it != g_skinCache.end();) it = it->first.second == skin.id ? g_skinCache.erase(it) : std::next(it);
+}
+
+const PartSkin* findSkin(const std::string& id) {
+    std::lock_guard<std::mutex> lk(g_mutex);
+    auto it = g_skins.find(id);
+    return it == g_skins.end() ? nullptr : &it->second;
+}
+
+PartDefPtr skinnedDef(const PartDefPtr& base, const std::string& skinId) {
+    if (!base || skinId.empty()) return base;
+    std::lock_guard<std::mutex> lk(g_mutex);
+    auto sk = g_skins.find(skinId);
+    if (sk == g_skins.end()) return base;
+    auto key = std::make_pair(base.get(), skinId);
+    auto hit = g_skinCache.find(key);
+    if (hit != g_skinCache.end()) return hit->second.skinned;
+    auto d = std::make_shared<PartDef>(*base);
+    d->gfx[BB] = sk->second.gfx;
+    for (auto& pin : d->pins) {
+        auto p = sk->second.pins.find(pin.id);
+        if (p != sk->second.pins.end()) pin.pos[BB] = p->second;
+    }
+    d->computeBounds();
+    if (g_skinCache.size() > 500) g_skinCache.clear();
+    g_skinCache[key] = {base, d};  // holding base keeps its address from being reused
+    return d;
+}
+
+Json skinToJson(const PartSkin& s) {
+    Json j = Json::object();
+    j.set("id", s.id);
+    j.set("for", s.forType);
+    j.set("title", s.title);
+    if (!s.source.empty()) j.set("source", s.source);
+    if (!s.author.empty()) j.set("author", s.author);
+    if (!s.license.empty()) j.set("license", s.license);
+    Json pins = Json::object();
+    for (auto& kv : s.pins) pins.set(kv.first, vec(kv.second));
+    j.set("pins", pins);
+    j.set("graphics", primsToJson(s.gfx));
+    return j;
+}
+
+bool skinFromJson(const Json& j, PartSkin& s) {
+    s = PartSkin();
+    s.id = j["id"].str();
+    if (s.id.empty()) return false;
+    s.forType = j["for"].str();
+    s.title = j["title"].str();
+    s.source = j["source"].str();
+    s.author = j["author"].str();
+    s.license = j["license"].str();
+    for (auto& kv : j["pins"].members()) s.pins[kv.first] = vecOf(kv.second);
+    s.gfx = primsFromJson(j["graphics"]);
+    return !s.gfx.empty();
 }

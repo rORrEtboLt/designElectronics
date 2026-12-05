@@ -442,7 +442,10 @@ extern "C" EMSCRIPTEN_KEEPALIVE void de_web_opened(const char* path) {
     if (!g_webApp) return;
     std::string p = path;
     App* app = g_webApp;
-    app->runOnMain([app, p]() { app->confirmDiscard([app, p]() { app->loadFile(p); }); });
+    auto ends = [&p](const char* suf) { size_t n = strlen(suf); return p.size() >= n && p.compare(p.size() - n, n, suf) == 0; };
+    bool partFile = ends(".fzpz") || ends(".fzp") || ends(".dezpart");
+    if (partFile) app->runOnMain([app, p]() { app->loadFile(p); });  // adds to the design: nothing to discard
+    else app->runOnMain([app, p]() { app->confirmDiscard([app, p]() { app->loadFile(p); }); });
 }
 #endif
 

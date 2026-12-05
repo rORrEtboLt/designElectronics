@@ -229,6 +229,8 @@ void silkPrim(Gerber& g, const Prim& p, const Xform& xf) {
             }
             break;
         }
+        case Prim::MESH:
+            break;  // breadboard artwork: no silkscreen outline
         case Prim::POLY:
             for (size_t i = 0; i + 1 < p.pts.size(); i++) g.line(T(p.pts[i]), T(p.pts[i + 1]), w);
             if (p.fill & 0xFF && p.pts.size() > 2) g.line(T(p.pts.back()), T(p.pts.front()), w);
@@ -411,14 +413,27 @@ static void svgPrim(std::string& o, const Prim& p, const Xform& xf) {
             o += std::string((p.fill & 0xFF) ? "<polygon" : "<polyline") + " points=\"" + pts + "\" " + fill + " " + stroke + "/>\n";
             break;
         }
+        case Prim::MESH: {
+            std::string d;
+            for (size_t i = 0; i + 2 < p.pts.size(); i += 3) {
+                Vec2 a = T(p.pts[i]), bb = T(p.pts[i + 1]), c = T(p.pts[i + 2]);
+                snprintf(b, sizeof b, "M%.1f,%.1fL%.1f,%.1fL%.1f,%.1fZ", a.x, a.y, bb.x, bb.y, c.x, c.y);
+                d += b;
+            }
+            if (!d.empty()) o += "<path d=\"" + d + "\" " + fill + " stroke=\"none\"/>\n";
+            break;
+        }
         case Prim::TEXT: {
             Vec2 a = T(p.a);
             int al = p.align;
             if (xf.flip) al = 2 - al;
             const char* anchor = al == 0 ? "start" : al == 1 ? "middle" : "end";
-            snprintf(b, sizeof b, "<text x=\"%.1f\" y=\"%.1f\" font-family=\"Lato, Helvetica, Arial, sans-serif\" font-size=\"%.1f\" text-anchor=\"%s\" dominant-baseline=\"central\" fill=\"%s\">",
+            snprintf(b, sizeof b, "<text x=\"%.1f\" y=\"%.1f\" font-family=\"Lato, Helvetica, Arial, sans-serif\" font-size=\"%.1f\" text-anchor=\"%s\" dominant-baseline=\"central\" fill=\"%s\"",
                      a.x, a.y, p.size, anchor, svgColor(p.fill).c_str());
             o += b;
+            float ang = (xf.rot == 1 ? 90.f : xf.rot == 3 ? -90.f : 0.f) + (xf.flip ? -p.a0 : p.a0);
+            if (std::fabs(ang) > 0.01f) { snprintf(b, sizeof b, " transform=\"rotate(%.1f %.1f %.1f)\"", ang, a.x, a.y); o += b; }
+            o += ">";
             o += esc(p.text) + "</text>\n";
             break;
         }

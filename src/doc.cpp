@@ -197,6 +197,7 @@ Json Document::toJson(bool full) const {
         }
         o.set("views", views);
         if (p.locked) o.set("locked", true);
+        if (!p.skin.empty()) o.set("skin", p.skin);
         if (!p.code.empty()) o.set("code", p.code);
         parr.push(o);
     }
@@ -251,10 +252,25 @@ Json Document::toJson(bool full) const {
     for (auto& p : parts) {
         if (!p.def || seen.count(p.type)) continue;
         seen.insert(p.type);
-        lib.push(partDefToJson(*p.def));
+        PartDefPtr own = p.skin.empty() ? p.def : getPartDef(p.type, p.props);  // the part's own look, not its skin
+        if (own) lib.push(partDefToJson(*own));
     }
     j.set("library", lib);
+    Json skins = skinsJson();
+    if (skins.size()) j.set("skins", skins);
     return j;
+}
+
+// Borrowed breadboard looks in use (embedded so the design opens with them anywhere).
+Json Document::skinsJson() const {
+    Json arr = Json::array();
+    std::set<std::string> seen;
+    for (auto& p : parts) {
+        if (p.skin.empty() || seen.count(p.skin)) continue;
+        seen.insert(p.skin);
+        if (const PartSkin* s = findSkin(p.skin)) arr.push(skinToJson(*s));
+    }
+    return arr;
 }
 
 std::string Document::compactJson() const {
@@ -267,6 +283,8 @@ std::string Document::compactJson() const {
         lib.push(partDefToJson(*p.def));
     }
     if (lib.size()) j.set("library", lib);
+    Json skins = skinsJson();
+    if (skins.size()) j.set("skins", skins);
     return j.dump(-1);
 }
 
@@ -320,12 +338,18 @@ bool Document::fromJson(const Json& j, std::string* err) {
         }
     }
 
+    for (auto& sj : j["skins"].items()) {
+        PartSkin sk;
+        if (skinFromJson(sj, sk)) registerSkin(sk);
+    }
+
     int maxId = 0;
     for (auto& o : j["parts"].items()) {
         PartInst p;
         p.id = o["id"].i();
         p.type = o["type"].str();
         p.label = o["label"].str();
+        p.skin = o["skin"].str();
         for (auto& kv : o["props"].members()) p.props[kv.first] = kv.second.isString() ? kv.second.str() : kv.second.dump();
         p.refresh();
         if (!p.def) { SDL_Log("Skipping unknown part type '%s'", p.type.c_str()); continue; }

@@ -21,6 +21,7 @@
 enum CanvasLayer { LY_PARTS, LY_WIRES, LY_LABELS, LY_NOTES, LY_RATSNEST, LY_BOARD, LY_COPPER_BOTTOM, LY_COPPER_TOP, LY_PADS, LY_SILK, LY_COUNT };
 
 class App;
+struct FzPart;
 // web.cpp — browser glue (no-ops on native builds)
 void webRegisterApp(App* app);
 void webSaveAndDownload(const std::string& name, const std::function<void(const std::string&)>& write);
@@ -43,6 +44,8 @@ enum DragMode {
     DRAG_RUBBER,
     DRAG_NOTE_RESIZE,
     DRAG_BIN,
+    DRAG_WIRE_SEG,     // a straight run of a right-angle wire, moved sideways
+    DRAG_ROUTE,        // click-to-route: a new wire follows the pointer; clicks add corners, a pin ends it
 };
 
 // What is under the pointer in the canvas.
@@ -92,6 +95,13 @@ public:
     Vec2 lastMouse;
     bool prevMiddle = false;
     int wireTargetPart = -1, wireTargetPin = -1;
+    // click-to-route (DRAG_ROUTE): the corners placed so far, starting at the first pin
+    std::vector<Vec2> routePts;
+    bool routeColorSet = false;     // the colour was picked with a digit key: don't auto-colour
+    bool routeFirstHoriz = true;    // the run out of the last corner goes horizontally first
+    // DRAG_WIRE_SEG: the dragged run (points dragBend and dragBend+1) as it was at the press
+    Vec2 segStartA, segStartB;
+    bool segHorizontal = false;
 
     // undo
     std::vector<std::string> undoStack, redoStack;
@@ -155,6 +165,7 @@ public:
     std::vector<LibEntry> customEntries;     // imported / embedded custom parts shown in the bin
     bool quitNow = false;
     std::function<void(SDL_Surface*)> frameTap;
+    std::function<void()> overlayDraw;  // --demo: captions and pointer over everything
     bool scratchSession = false;
     std::function<void(double t)> videoAnimate;
     // --record --zoom-to: world rect to move in on, and how far (0 = whole design, 1 = that rect) at time t
@@ -184,6 +195,14 @@ public:
     void openDialog();
     void exportFile(const std::string& kind);
     void importPartDialog();
+    // ---- app_fritzing.cpp: Fritzing parts (.fzpz) ----
+    void importFritzingDialog(bool asLook);  // asLook: lend the artwork to the selected part(s)
+    void importFritzing(const std::string& path);
+    bool fritzingAsLook = false;
+    bool canTakeLook(const PartInst& p) const;
+    void applyFritzingLook(const FzPart& fz, const std::set<int>& parts);
+    void addFritzingPart(const FzPart& fz);
+    void removeLook(const std::set<int>& parts);
     void loadExample(size_t i);
     void autosave(bool force);
     std::string autosavePath() const;
@@ -332,7 +351,14 @@ public:
     void fitView(int v, Rect viewport);
     void zoomAt(float factor, Vec2 screen);
     Hit hitTest(Vec2 screen);
-    bool pinAt(Vec2 screen, int& part, int& pin, int excludePart, int excludePin);
+    // magnetPx > 0: if no pin is right under the pointer, take the nearest one within that many pixels
+    bool pinAt(Vec2 screen, int& part, int& pin, int excludePart, int excludePin, float magnetPx = 0);
+    void startRoute(int partId, int pin);
+    void updateRoute();
+    void routeClick();
+    void finishRoute(bool onPin);
+    void cancelRoute();
+    void setWireColorKey(int digit);
     void startDrag();
     void finishPointer();
     void drawPrims(const PartInst& p, int v, const Camera& c, bool forIcon = false);

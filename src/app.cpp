@@ -266,6 +266,7 @@ static bool endsWith(const std::string& s, const std::string& suf) {
 }
 
 bool App::loadFile(const std::string& path) {
+    if (endsWith(path, ".fzpz") || endsWith(path, ".fzp")) { importFritzing(path); return true; }
     bool ok = false;
     std::string text = readTextFile(path, &ok);
     if (!ok) { ui.dialog("Could not open file", {path, SDL_GetError()}, {}); return false; }
@@ -417,6 +418,17 @@ void App::importPartDialog() {
     SDL_ShowOpenFileDialog(dialogCallback, ctx, win, f, 1, documentsDir().c_str(), false);
 }
 
+void App::importFritzingDialog(bool asLook) {
+    fritzingAsLook = asLook;
+#ifdef __EMSCRIPTEN__
+    webPickFile(".fzpz,.fzp");
+    return;
+#endif
+    static const SDL_DialogFileFilter f[] = {{"Part file (.fzpz)", "fzpz;fzp"}};
+    auto* ctx = new DialogCtx{this, [this](const std::string& p) { importFritzing(p); }, nullptr};
+    SDL_ShowOpenFileDialog(dialogCallback, ctx, win, f, 1, documentsDir().c_str(), false);
+}
+
 void App::exportFile(const std::string& kind) {
     ensureConn();
     std::string base = sanitize(doc.title);
@@ -525,8 +537,10 @@ void App::showShortcuts() {
                "+ / − / 0 — zoom in / out / fit;  wheel or pinch to zoom",
                "Space + drag, middle or right drag — pan",
                "",
-               "Drag from a pin or breadboard hole to draw a wire.",
-               "Drag a wire to bend it; double-click a bend point to remove it.",
+               "Click a pin or hole to start a wire, click to add corners, click another pin to connect (Esc cancels, Backspace undoes a corner).",
+               "Or drag from a pin or breadboard hole to draw a wire.",
+               "Drag a straight run of a wire to slide it; drag a slanted one to bend it; double-click a bend point to remove it.",
+               "0–9 with wires selected — breadboard wire colour (0 black, 1 brown, 2 red … 9 white)",
                "Click a dashed ratsnest line to turn it into a wire or trace.",
                "Touch: one finger pans empty space, two fingers pinch-zoom, long-press for the context menu."},
               {});
@@ -805,6 +819,7 @@ void App::toggleSim() {
 
 void App::setView(int v) {
     if (v == view) return;
+    if (drag == DRAG_ROUTE) cancelRoute();
     view = v;
     ui.clearFocus();
     ui.closeMenus();
@@ -813,6 +828,21 @@ void App::setView(int v) {
 void App::handleShortcuts() {
     bool c = in.cmd(), sh = in.shift();
     for (auto k : in.keys) {
+        if (drag == DRAG_ROUTE) {  // keys while a wire is being routed
+            if (c) cancelRoute();  // undo, save, … act on the design without the half-drawn wire
+            else if (k == SDLK_ESCAPE) { cancelRoute(); continue; }
+            else if (k == SDLK_BACKSPACE || k == SDLK_DELETE) {
+                if (routePts.size() > 1) { routePts.pop_back(); updateRoute(); }
+                else cancelRoute();
+                continue;
+            } else if (k == SDLK_RETURN || k == SDLK_KP_ENTER) { finishRoute(wireTargetPart >= 0); continue; }
+            else if (k >= SDLK_0 && k <= SDLK_9) { if (view == BB) setWireColorKey((int)(k - SDLK_0)); continue; }
+            else if (k == SDLK_R || k == SDLK_F || k == SDLK_T || k == SDLK_LEFT || k == SDLK_RIGHT || k == SDLK_UP || k == SDLK_DOWN) continue;
+        }
+        if (!c && view == BB && k >= SDLK_0 && k <= SDLK_9 && !selWires.empty() && selParts.empty() && selNotes.empty()) {
+            setWireColorKey((int)(k - SDLK_0));  // 0 black, 1 brown, 2 red … 9 white
+            continue;
+        }
         if (c) {
             switch (k) {
                 case SDLK_Z: sh ? redo() : undo(); break;
@@ -986,7 +1016,10 @@ SDL_AppResult App::event(const SDL_Event& e) {
         case SDL_EVENT_DROP_FILE: {
             std::string path = e.drop.data ? e.drop.data : "";
             if (!path.empty()) runOnMain([this, path]() {
-                if (endsWith(path, ".dezpart")) loadFile(path);
+                if (endsWith(path, ".dezpart") || endsWith(path, ".fzpz") || endsWith(path, ".fzp")) {
+                    fritzingAsLook = false;  // dropped: ask what to do with it
+                    loadFile(path);
+                }
                 else confirmDiscard([this, path]() { loadFile(path); });
             });
             break;
@@ -1069,6 +1102,7 @@ SDL_AppResult App::iterate() {
     }
     }
     ui.end();
+    if (overlayDraw) overlayDraw();
     g.flush();
     if (frameTap) {
         if (SDL_Surface* f = SDL_RenderReadPixels(ren, nullptr)) {
