@@ -1102,6 +1102,7 @@ SDL_AppResult App::iterate() {
     }
     }
     ui.end();
+    if (overlayDraw) overlayDraw();
     g.flush();
     if (frameTap) {
         if (SDL_Surface* f = SDL_RenderReadPixels(ren, nullptr)) {

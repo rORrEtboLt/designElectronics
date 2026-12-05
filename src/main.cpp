@@ -21,6 +21,7 @@
 
 #include "app.h"
 #include "fritzing.h"
+#include "demo.h"
 #include "history.h"
 #include "logo.h"
 #include "mcp.h"
@@ -1066,6 +1067,7 @@ App* g_app = nullptr;
 bool g_embed = false;
 // --record OUT.mp4|OUT.gif [--preset 0-3] [--seconds N] [--record-view 0-3]: export a video and quit
 std::string g_record;
+std::string g_demoScript, g_demoOut;  // --demo SCRIPT OUT.mp4
 int g_recordPreset = 0, g_recordSeconds = 3, g_recordView = -1;
 bool g_recordStarted = false;
 std::string g_editorUrl;
@@ -1132,6 +1134,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv) {
         else if (a == "--embed") g_embed = true;
         else if (a == "--record") g_record = next();
         else if (a == "--record-ui") g_ui.path = next();
+        else if (a == "--demo") { g_demoScript = next(); g_demoOut = next(); }
         else if (a == "--animate") g_animate = next();
         else if (a == "--zoom-to") g_zoomTo = next();  // "max6675,ssd1306": move in on these parts halfway through  // "type.prop=from:to" eased over the recording
         else if (a == "--speed") g_ui.speed = std::atof(next().c_str());
@@ -1149,7 +1152,11 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv) {
     *appstate = g_app;
     g_app->embedMode = g_app->readOnly = g_embed;
     g_app->editorUrl = g_editorUrl;
-    g_app->scratchSession = !g_shot.out.empty() || !g_record.empty();
+    g_app->scratchSession = !g_shot.out.empty() || !g_record.empty() || !g_demoScript.empty();
+    if (!g_demoScript.empty()) {
+        std::string derr;
+        if (!demoLoad(g_demoScript, g_demoOut, g_shot.w, g_shot.h, &derr)) { printf("demo: %s\n", derr.c_str()); return SDL_APP_FAILURE; }
+    }
     if (!g_app->init((int)rest.size(), rest.data())) return SDL_APP_FAILURE;
     if (g_loadExample >= 0 && g_loadExample < (int)examples().size()) {
         g_app->doc.clear();
@@ -1211,6 +1218,10 @@ SDL_AppResult SDL_AppEvent(void* appstate, SDL_Event* event) {
 
 SDL_AppResult SDL_AppIterate(void* appstate) {
     App* app = (App*)appstate;
+    if (demoActive()) {
+        if (!demoFrame(app)) { app->savedRevision = app->doc.revision; return SDL_APP_SUCCESS; }
+        return app->iterate();
+    }
     if (!g_record.empty()) {
         if (!g_recordStarted) {
             g_recordStarted = true;

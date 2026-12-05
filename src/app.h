@@ -165,6 +165,7 @@ public:
     std::vector<LibEntry> customEntries;     // imported / embedded custom parts shown in the bin
     bool quitNow = false;
     std::function<void(SDL_Surface*)> frameTap;
+    std::function<void()> overlayDraw;  // --demo: captions and pointer over everything
     bool scratchSession = false;
     std::function<void(double t)> videoAnimate;
     // --record --zoom-to: world rect to move in on, and how far (0 = whole design, 1 = that rect) at time t
