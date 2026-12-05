@@ -129,6 +129,31 @@ float Gfx::textWidth(const std::string& s, float px, FontFace face) {
     return (float)w;
 }
 
+namespace {
+size_t utf8Len(const std::string& s, size_t i) {
+    unsigned char c = (unsigned char)s[i];
+    size_t n = c < 0x80 ? 1 : (c >> 5) == 0x6 ? 2 : (c >> 4) == 0xE ? 3 : (c >> 3) == 0x1E ? 4 : 1;
+    return std::min(n, s.size() - i);
+}
+}  // namespace
+
+// From LeonhardtHUST's fork: binary search on whole codepoints.
+std::string Gfx::ellipsize(const std::string& s, float px, float maxW, FontFace face) {
+    if (s.empty() || textWidth(s, px, face) <= maxW) return s;
+    static const char* kEll = "\xE2\x80\xA6";  // …
+    std::vector<size_t> start;                 // byte offset of every codepoint
+    for (size_t i = 0; i < s.size(); i += utf8Len(s, i)) start.push_back(i);
+    size_t lo = 0, hi = start.size();          // the number of codepoints that fit
+    while (lo < hi) {
+        size_t mid = (lo + hi + 1) / 2;
+        std::string cand = s.substr(0, mid < start.size() ? start[mid] : s.size());
+        cand += kEll;
+        if (textWidth(cand, px, face) <= maxW) lo = mid;
+        else hi = mid - 1;
+    }
+    return s.substr(0, lo < start.size() ? start[lo] : s.size()) + kEll;
+}
+
 float Gfx::text(Vec2 pos, const std::string& s, float px, uint32_t col, int align, FontFace face, float angleDeg) {
     if (s.empty() || px < 3.5f || (col & 0xFF) == 0) return 0;
     if (px > 600) px = 600;

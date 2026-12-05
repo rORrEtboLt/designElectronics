@@ -80,9 +80,17 @@ bool UI::overBlocking(Vec2 p) const {
 }
 
 bool UI::interactive(Rect r) const {
-    if (blocking()) return false;
+    if (blocking() && !inDialogs_) return false;
     if (clipping_ && !clipStack_.contains(in->mouse)) return false;
     return true;
+}
+
+// A dialog is modal over everything: while one is open, only the dialog itself may be
+// hot. `inDialogs_` is set while drawDialogs() runs, so its own controls still work.
+bool UI::hotRect(Rect r) const {
+    if (!dialogs_.empty() && !inDialogs_) return false;
+    if (!r.contains(in->mouse)) return false;
+    return interactive(r);
 }
 
 void UI::label(Rect r, const std::string& t, uint32_t col, float px, int align, FontFace face) {
@@ -217,7 +225,7 @@ bool UI::textField(const std::string& sid, Rect r, std::string& value, const std
     if (interactive(r)) fieldRects_.push_back({r, inner, false});
     if (focused) {
         focusSeen_ = true;
-        if (in->pressed && !r.contains(in->mouse)) {
+        if (in->pressed && !r.contains(in->mouse) && !hasDialog()) {
             value = editBuf_;
             committed = true;
             clearFocus();
@@ -372,7 +380,7 @@ bool UI::textArea(const std::string& sid, Rect r, std::string& value, const std:
     }
     if (focused) {
         focusSeen_ = true;
-        if (in->pressed && !r.contains(in->mouse)) {
+        if (in->pressed && !r.contains(in->mouse) && !hasDialog()) {
             value = editBuf_;
             clearFocus();
             focused = false;
@@ -522,7 +530,9 @@ bool UI::textArea(const std::string& sid, Rect r, std::string& value, const std:
     return submit;
 }
 
-bool UI::comboField(const std::string& sid, Rect r, std::string& value, const std::vector<std::string>& options, bool editable) {
+bool UI::comboField(const std::string& sid, Rect r, std::string& value, const std::vector<std::string>& options, bool editable,
+                    const std::function<std::string(const std::string&)>& display) {
+    auto shownAs = [&](const std::string& v) { return display ? display(v) : v; };
     float bw = options.empty() ? 0 : 30 * s;
     bool changed = false;
     if (editable) {
@@ -533,7 +543,7 @@ bool UI::comboField(const std::string& sid, Rect r, std::string& value, const st
                 std::vector<MenuItem> items;
                 for (auto& o : options) {
                     MenuItem m;
-                    m.label = o;
+                    m.label = shownAs(o);
                     m.checked = o == value;
                     std::string* target = &pendingCombo_;
                     std::string opt = o;
@@ -550,7 +560,7 @@ bool UI::comboField(const std::string& sid, Rect r, std::string& value, const st
             std::vector<MenuItem> items;
             for (auto& o : options) {
                 MenuItem m;
-                m.label = o;
+                m.label = shownAs(o);
                 m.checked = o == value;
                 std::string opt = o;
                 size_t hid = hashId(sid);
@@ -559,7 +569,8 @@ bool UI::comboField(const std::string& sid, Rect r, std::string& value, const st
             }
             openMenu(r, items);
         }
-        g->text({r.x + 10 * s, r.center().y}, value, 14 * s, th.text, 0);
+        std::string shown = g->ellipsize(shownAs(value), 14 * s, std::max(20 * s, r.w - 34 * s));
+        g->text({r.x + 10 * s, r.center().y}, shown, 14 * s, th.text, 0);
         drawIcon("chevron", Rect(r.r() - 22 * s, r.center().y - 7 * s, 14 * s, 14 * s), th.textDim);
     }
     if (pendingComboId_ == hashId(sid)) {
@@ -706,6 +717,11 @@ void UI::drawMenus() {
 void UI::drawDialogs() {
     if (dialogs_.empty()) return;
     Dialog d = dialogs_.front();
+    // A dialog is modal *over* a sheet (the settings sheet asks for confirmations), so
+    // its buttons have to stay clickable while a sheet sits underneath.
+    std::vector<Sheet> savedSheets = sheets_;
+    sheets_.clear();
+    inDialogs_ = true;  // the latch that keeps everything behind this dialog cold
     int ww = 0, wh = 0;
     SDL_GetWindowSizeInPixels(window, &ww, &wh);
     g->fillRect({0, 0, (float)ww, (float)wh}, rgba(0, 0, 0, 90));
@@ -751,6 +767,8 @@ void UI::drawDialogs() {
     if (esc && d.buttons.size() > 1) {
         for (size_t i = 0; i < d.buttons.size(); i++) if (!d.buttons[i].primary) { clicked = (int)i; break; }
     }
+    sheets_ = savedSheets;
+    inDialogs_ = false;
     if (clicked >= 0) {
         auto action = d.buttons[(size_t)clicked].action;
         dialogs_.erase(dialogs_.begin());

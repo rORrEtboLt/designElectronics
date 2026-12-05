@@ -82,10 +82,16 @@ std::vector<MenuItem> App::fileMenu() {
 }
 
 std::vector<MenuItem> App::editMenu() {
-    bool any = !selParts.empty() || !selWires.empty() || !selNotes.empty();
-    return {
-        item("Undo", [this]() { undo(); }, sc("Z"), !undoStack.empty()),
-        item("Redo", [this]() { redo(); }, sc("⇧Z"), !redoStack.empty()),
+    bool any = !selParts.empty() || !selWires.empty() || !selNotes.empty() || !selAnnos.empty();
+    MenuItem annos;
+    annos.label = std::string("Add Annotation");
+    annos.children.push_back(item(std::string("Rectangle"), [this]() { addAnno(AnnoKind::Rect); }));
+    annos.children.push_back(item(std::string("Line"), [this]() { addAnno(AnnoKind::Line); }));
+    annos.children.push_back(item(std::string("Circle"), [this]() { addAnno(AnnoKind::Circle); }));
+    annos.children.push_back(item(std::string("Text"), [this]() { addAnno(AnnoKind::Text); }));
+    std::vector<MenuItem> m = {
+        item(std::string("Undo"), [this]() { undo(); }, sc("Z"), !undoStack.empty()),
+        item(std::string("Redo"), [this]() { redo(); }, sc("⇧Z"), !redoStack.empty()),
         MenuItem::sep(),
         item("Cut", [this]() { copySelection(true); }, sc("X"), any),
         item("Copy", [this]() { copySelection(false); }, sc("C"), any),
@@ -93,9 +99,11 @@ std::vector<MenuItem> App::editMenu() {
         item("Duplicate", [this]() { duplicate(); }, sc("D"), any),
         item("Delete", [this]() { deleteSelection(); }, "Del", any),
         MenuItem::sep(),
-        item("Select All", [this]() { selectAll(); }, sc("A")),
-        item("Add Note", [this]() { addNote(); }),
+        item(std::string("Select All"), [this]() { selectAll(); }, sc("A")),
+        item(std::string("Add Note"), [this]() { addNote(); }),
+        annos,
     };
+    return m;
 }
 
 std::vector<MenuItem> App::partMenu() {
@@ -135,6 +143,8 @@ std::vector<MenuItem> App::viewMenu() {
         item("Show Part Labels", [this]() { showPartLabels = !showPartLabels; }, "", true, showPartLabels),
         MenuItem::sep(),
         sub("Interface Size", {scaleItem("Small", 0.85f), scaleItem("Normal", 1.0f), scaleItem("Large", 1.2f), scaleItem("Extra Large", 1.45f)}),
+        MenuItem::sep(),
+        item(std::string("Settings…"), [this]() { openSettingsSheet(); }),
     };
 }
 
@@ -414,7 +424,7 @@ void App::drawInspector(Rect r) {
     };
     float lw = std::min(110 * s, w * 0.38f);
 
-    size_t nsel = selParts.size() + selWires.size() + selNotes.size();
+    size_t nsel = selParts.size() + selWires.size() + selNotes.size() + selAnnos.size();
     if (nsel == 1 && selParts.size() == 1) {
         PartInst* p = doc.part(*selParts.begin());
         if (p) {
@@ -561,11 +571,7 @@ void App::drawInspector(Rect r) {
                     if (cx + sw > x + w) { cx = x; y += sw + 6 * s; }
                     Rect b(cx, y, sw, sw);
                     bool cur = wr->color == cs[i];
-                    if (ui.button("wcol" + std::to_string(i), b, "", BTN_FLAT)) {
-                        checkpoint();
-                        if (Wire* ww = doc.wire(wid)) ww->color = cs[i];
-                        changed();
-                    }
+                    if (ui.button("wcol" + std::to_string(i), b, "", BTN_FLAT)) setWireColor(view, wid, cs[i]);
                     g.fillCircle(b.center(), sw * 0.38f, cs[i]);
                     g.strokeCircle(b.center(), sw * 0.38f, std::max(1.f, s), rgba(0, 0, 0, 60));
                     if (cur) g.strokeCircle(b.center(), sw * 0.48f, 2 * s, ui.th.accent);
@@ -588,7 +594,8 @@ void App::drawInspector(Rect r) {
                     if (cx + bwid > x + w) { cx = x; y += 32 * s; }
                     if (ui.button("tw" + lbl, Rect(cx, y, bwid, 26 * s), lbl, BTN_CHIP, std::fabs(wr->width - tw) < 0.1f)) {
                         checkpoint();
-                        doc.wire(wid)->width = tw;
+                        if (Wire* ww = doc.wire(wid)) ww->width = tw;
+                        rememberTraceWidth(view, tw);  // new traces keep this width
                         changed();
                     }
                     cx += bwid + 6 * s;
@@ -624,6 +631,66 @@ void App::drawInspector(Rect r) {
                 size_t pos;
                 while ((pos = nn->text.find("\\n")) != std::string::npos) nn->text.replace(pos, 2, "\n");
             }
+        }
+    } else if (nsel == 1 && selAnnos.size() == 1) {
+        Anno* a = doc.anno(*selAnnos.begin());
+        if (a) {
+            int aid = a->id;
+            g.text({x, y + 14 * s}, annoKindLabel(a->kind), 16 * s, ui.th.text, 0);
+            y += 34 * s;
+            if (a->kind == AnnoKind::Text) {
+                std::string t = a->text;
+                if (ui.textField("annotext" + std::to_string(aid), Rect(x, y, w, rowH), t, std::string("Annotation text"))) {
+                    checkpoint();
+                    if (Anno* aa = doc.anno(aid)) annoSetText(*aa, t);
+                    changed();
+                }
+                y += rowH + 6 * s;
+                auto bump = [&](float d) {
+                    checkpoint();
+                    if (Anno* aa = doc.anno(aid)) annoBumpTextSize(*aa, d);
+                    changed();
+                };
+                float bw = 46 * s;
+                if (ui.button("annofs-", Rect(x, y, bw, rowH), "A-", BTN_NORMAL, false, a->textSize > 33)) bump(-8);
+                if (ui.button("annofs+", Rect(x + w - bw, y, bw, rowH), "A+", BTN_NORMAL, false, a->textSize < 399)) bump(8);
+                g.text({x + w / 2, y + rowH / 2}, std::to_string((int)std::lround(a->textSize)), 13 * s, ui.th.textDim, 1);
+                y += rowH + 6 * s;
+            }
+            auto heading2 = [&](const std::string& t) {
+                y += 8 * s;
+                g.text({x, y + 9 * s}, t, 12 * s, ui.th.textDim, 0);
+                y += 22 * s;
+            };
+            heading2(std::string("COLOR"));
+            float sw = 30 * s;
+            float cx = x;
+            const std::vector<uint32_t>& pal = annoPalette();
+            for (size_t i = 0; i < pal.size(); i++) {
+                if (cx + sw > x + w) { cx = x; y += sw + 6 * s; }
+                Rect b(cx, y, sw, sw);
+                bool cur = a->stroke == pal[i];
+                if (ui.button("ancol" + std::to_string(i), b, "", BTN_FLAT)) {
+                    checkpoint();
+                    if (Anno* aa = doc.anno(aid)) aa->stroke = pal[i];
+                    changed();
+                }
+                g.fillCircle(b.center(), sw * 0.38f, pal[i]);
+                g.strokeCircle(b.center(), sw * 0.38f, std::max(1.f, s), rgba(0, 0, 0, 60));
+                if (cur) g.strokeCircle(b.center(), sw * 0.48f, 2 * s, ui.th.accent);
+                cx += sw + 6 * s;
+            }
+            y += sw + 10 * s;
+            bool dashed = a->dashed;
+            if (ui.checkbox("annodash" + std::to_string(aid), Rect(x, y, w, rowH), std::string("Dashed line"), dashed)) {
+                checkpoint();
+                if (Anno* aa = doc.anno(aid)) aa->dashed = dashed;
+                changed();
+            }
+            y += rowH + 6 * s;
+            if (view == PCB) y += ui.wrappedText(Rect(x, y, w, 0), std::string("Annotations are always dashed on the PCB: a solid line there would look like copper."), ui.th.textDim, 12 * s) + 6 * s;
+            if (ui.button("delanno", Rect(x, y, w, rowH), std::string("Delete Annotation"), BTN_NORMAL)) deleteSelection();
+            y += rowH + 12 * s;
         }
     } else if (nsel > 1) {
         g.text({x, y + 14 * s}, std::to_string(nsel) + " items selected", 16 * s, ui.th.text, 0);
@@ -713,7 +780,7 @@ void App::drawToolbar() {
     g.fillRect({0, r.y, (float)winW, std::max(1.f, s)}, ui.th.border);
     struct Tool { std::string id, icon, label; std::function<void()> fn; bool sel; bool enabled; std::string tip; };
     std::vector<Tool> tools;
-    bool anySel = !selParts.empty() || !selWires.empty() || !selNotes.empty();
+    bool anySel = !selParts.empty() || !selWires.empty() || !selNotes.empty() || !selAnnos.empty();
     if (compact) {
         tools.push_back({"t-parts", "parts", "Parts", [this]() { drawerParts = !drawerParts; drawerInspector = drawerLayers = false; }, drawerParts, true, "Parts bin"});
         tools.push_back({"t-layers", "layer", "Layers", [this]() { drawerLayers = !drawerLayers; drawerInspector = drawerParts = drawerAI = false; }, drawerLayers, true, "Layers"});
@@ -721,10 +788,24 @@ void App::drawToolbar() {
             tools.push_back({"t-ai", "bolt", "AI", [this]() { drawerAI = !drawerAI; drawerInspector = drawerParts = drawerLayers = false; }, drawerAI, true, "AI assistant"});
         tools.push_back({"t-insp", "inspector", "Inspect", [this]() { drawerInspector = !drawerInspector; drawerParts = drawerLayers = false; }, drawerInspector, true, "Inspector"});
     }
-    if (!compact || view != PCB) tools.push_back({"t-note", "note", "Note", [this]() { addNote(); }, false, true, "Add a note"});
-    tools.push_back({"t-rot", "rotate", "Rotate", [this]() { rotateSelection(1); }, false, !selParts.empty(), "Rotate 90° (R)"});
-    if (!compact) tools.push_back({"t-flip", "flip", "Flip", [this]() { flipSelection(); }, false, !selParts.empty(), "Flip horizontal (F)"});
-    tools.push_back({"t-del", "delete", "Delete", [this]() { deleteSelection(); }, false, anySel, "Delete selection"});
+    // Drawing tools: one button per tool, the active one highlighted. Esc (or the
+    // select button) leaves the tool and returns to plain selection. A phone has no
+    // room for five more buttons, so there they share one Draw menu.
+    if (compact) {
+        const char* icon = tool == TOOL_RECT ? "rect" : tool == TOOL_LINE ? "line" : tool == TOOL_CIRCLE ? "circle" : tool == TOOL_TEXT ? "text" : "line";
+        tools.push_back({"t-draw", icon, "Draw", nullptr, tool != TOOL_SELECT, true, "Draw shapes and text"});
+    } else {
+        tools.push_back({"t-sel", "select", std::string("Select"), [this]() { setTool(TOOL_SELECT); }, tool == TOOL_SELECT,
+                         true, std::string("Select and move (Esc leaves any tool)")});
+        tools.push_back({"t-rect", "rect", std::string("Rectangle"), [this]() { setTool(TOOL_RECT); }, tool == TOOL_RECT, true, std::string("Draw a rectangle: drag on the canvas")});
+        tools.push_back({"t-line", "line", std::string("Line"), [this]() { setTool(TOOL_LINE); }, tool == TOOL_LINE, true, std::string("Draw a line: drag on the canvas")});
+        tools.push_back({"t-circ", "circle", std::string("Circle"), [this]() { setTool(TOOL_CIRCLE); }, tool == TOOL_CIRCLE, true, std::string("Draw a circle: drag from the centre outwards")});
+        tools.push_back({"t-text", "text", std::string("Text"), [this]() { setTool(TOOL_TEXT); }, tool == TOOL_TEXT, true, std::string("Add a text box: click where it should start")});
+    }
+    if (!compact || view != PCB) tools.push_back({"t-note", "note", std::string("Note"), [this]() { addNote(); }, false, true, std::string("Add a note")});
+    tools.push_back({"t-rot", "rotate", std::string("Rotate"), [this]() { rotateSelection(1); }, false, !selParts.empty(), std::string("Rotate 90° (R)")});
+    if (!compact) tools.push_back({"t-flip", "flip", std::string("Flip"), [this]() { flipSelection(); }, false, !selParts.empty(), std::string("Flip horizontal (F)")});
+    tools.push_back({"t-del", "delete", std::string("Delete"), [this]() { deleteSelection(); }, false, anySel, std::string("Delete selection")});
     if (view == PCB) {
         tools.push_back({"t-layer", "layer", activeLayer == TOP ? "Top" : "Bottom", [this]() { activeLayer = 1 - activeLayer; }, false, true,
                          "Active copper layer for new traces (click to switch)"});
@@ -752,6 +833,15 @@ void App::drawToolbar() {
                     item("Netlist (.xml)", [this]() { exportFile("netlist"); }),
                     item("SPICE Netlist (.cir)", [this]() { exportFile("spice"); }),
                 };
+                ui.openMenu(b, m, true);
+            } else if (t.id == "t-draw") {
+                auto pick = [this](const char* label, CanvasTool which) {
+                    MenuItem it = item(label, [this, which]() { setTool(which); });
+                    it.checked = tool == which;
+                    return it;
+                };
+                std::vector<MenuItem> m = {pick("Rectangle", TOOL_RECT), pick("Line", TOOL_LINE), pick("Circle", TOOL_CIRCLE), pick("Text", TOOL_TEXT)};
+                if (tool != TOOL_SELECT) { m.push_back(MenuItem::sep()); m.push_back(item("Stop Drawing", [this]() { setTool(TOOL_SELECT); })); }
                 ui.openMenu(b, m, true);
             } else if (t.fn) t.fn();
         }
@@ -835,6 +925,7 @@ void App::drawCanvasOverlay() {
         if (!aiShown) tip += "Click to open the specs";
         ui.tooltip(b, tip);
     }
+    drawToolHint();
     float y = c.y + 12 * s;
     simNotesRect = Rect();
     if (simOn) {

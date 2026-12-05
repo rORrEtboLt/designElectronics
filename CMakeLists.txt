@@ -24,14 +24,20 @@ set(DE_SOURCES
   src/main.cpp
   src/app.cpp
   src/canvas.cpp
+  src/canvas_anno.cpp
   src/panels.cpp
   src/ui.cpp
   src/gfx.cpp
   src/json.cpp
+  src/settings.cpp
+  src/keys.cpp
+  src/panels_settings.cpp
+  src/toml.cpp
   src/partlib.cpp
   src/catalog.cpp
   src/packages.cpp
   src/doc.cpp
+  src/anno.cpp
   src/router.cpp
   src/tidy.cpp
   src/drc.cpp
