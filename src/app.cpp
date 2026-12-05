@@ -83,10 +83,14 @@ bool App::init(int argc, char** argv) {
         savedRevision = doc.revision;
     }
     autosaveRevision = doc.revision;
+    // A design is on screen: MCP clients the user starts (or already started) can
+    // attach to it from here on (see live.h).
+    ensureAgentBridge();
     return true;
 }
 
 void App::shutdown() {
+    stopAgentBridge();
     autosave(true);
     g.shutdown();
     if (ren) SDL_DestroyRenderer(ren);
@@ -1007,6 +1011,9 @@ void App::handleShortcuts() {
 SDL_AppResult App::event(const SDL_Event& e) {
     float density = win ? SDL_GetWindowPixelDensity(win) : 1.f;
     switch (e.type) {
+        case SDL_EVENT_WINDOW_FOCUS_GAINED:
+            noteAgentFocus();  // several windows open: MCP attaches to the one being used
+            break;
         case SDL_EVENT_QUIT:
             if (dirty() && !quitNow) {
                 confirmDiscard([this]() { quitNow = true; });

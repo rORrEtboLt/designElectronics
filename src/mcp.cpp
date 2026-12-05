@@ -32,6 +32,7 @@
 
 #include "doc.h"
 #include "history.h"
+#include "live.h"
 #include "mcp.h"
 #include "net.h"
 #include "partmodels.h"
@@ -86,6 +87,15 @@ Json schema(std::initializer_list<std::pair<const char*, Json>> props, std::init
     return s;
 }
 
+// Tools that only look: they never commit this server to its own design, so an
+// app that appears later can still be attached to.
+bool isReadOnlyTool(const std::string& name) {
+    static const std::set<std::string> kReadOnly = {"get_design", "list_parts", "get_part_info",
+                                                    "list_part_models", "get_part_model", "run_drc",
+                                                    "measure", "check_specs", "look"};
+    return kReadOnly.count(name) > 0;
+}
+
 class Server {
 public:
     Server() : doc_(ownDoc_) {}
@@ -95,7 +105,13 @@ public:
     Json call(const std::string& name, const Json& a);
     // hooks (in-app session) and forwarding (proxy to the app)
     std::function<void()> beforeEdit, afterEdit, onReplaced;
-    std::function<bool(const std::string& name, const Json& args, std::string& text, bool& isError, std::string& image)> forward;
+    // Tool calls go to the app the user has open, when this server can find one.
+    // kSent: the app answered into `text`; kNoApp: nothing to attach to, so the
+    // call runs on this server's own design; kFailed: the app is gone mid-session.
+    enum class Forward { kSent, kNoApp, kFailed };
+    std::function<Forward(const std::string& name, const Json& args, std::string& text, bool& isError, std::string& image)> forward;
+    // Is the design behind `forward` live right now? (the initialize instructions)
+    std::function<bool()> connected;
     std::function<bool(int view, std::string& png, std::string& err)> render;
     std::string image;  // base64 PNG returned by the last tool (look)
 
@@ -871,6 +887,13 @@ Json Server::callImpl(const std::string& name, const Json& a) {
         Connectivity c = conn();
         Json j = Json::object();
         j.set("title", doc_.title);
+        if (!live_) {
+            // Say which design this is: assistants otherwise report the server's
+            // own empty design as "the document the user has open".
+            j.set("standalone", true);
+            j.set("note", "Not attached to a designElectronics window: this is this MCP server's own design. "
+                          "If the user expects the design they see in the app, open the app before the MCP client starts this server.");
+        }
         if (!doc_.notesText.empty()) j.set("notes", doc_.notesText);
         if (!path_.empty()) j.set("path", path_);
         if (!doc_.specs.empty()) j.set("specs", specsJson());
@@ -1312,8 +1335,14 @@ Json Server::handle(const Json& msg, bool& reply) {
         info.set("name", "designElectronics");
         info.set("version", kAppVersion);
         r.set("serverInfo", info);
-        r.set("instructions", std::string(forward ? "You are connected to the designElectronics app the user has open: every change "
-                                                   "appears live on their screen. Start with get_design to see the current design. " : "") +
+        bool live = connected && connected();
+        r.set("instructions",
+              std::string(live ? "You are connected to the designElectronics app the user has open: every change appears live on "
+                                 "their screen, and every tool reads and writes that design. Start with get_design to see it. "
+                               : forward ? "Not attached to a designElectronics window yet: until one answers, tools work on this "
+                                           "server's own design. get_design says which design you are looking at; it attaches to the "
+                                           "app automatically if the user opens it before the first change. "
+                                        : "") +
               "Design electronics: breadboard, schematic and PCB views that share one netlist. Find parts with list_parts, add them "
               "with add_part, wire pins with connect (many at once with its wires list) or plug parts into a breadboard with "
               "place_on_breadboard. Record what the circuit must do as living specs (add_spec), check behaviour over time with measure, "
@@ -1337,18 +1366,25 @@ Json Server::handle(const Json& msg, bool& reply) {
         Json r = Json::object();
         try {
             const Json& args = p["arguments"].isObject() ? p["arguments"] : Json::object();
+            std::string name = p["name"].str();
+            std::string out;
+            bool isErr = false, answered = false;
             if (forward) {
-                std::string out, img;
-                bool isErr = false;
-                if (!forward(p["name"].str(), args, out, isErr, img)) out = "Error: couldn't reach the designElectronics app (is it still open?)", isErr = true;
-                item.set("text", out);
-                r.set("isError", isErr);
+                std::string img;
+                Forward f = forward(name, args, out, isErr, img);
                 image = img;
-            } else {
-                Json out = call(p["name"].str(), args);
-                item.set("text", text(out));
-                r.set("isError", false);
+                answered = f != Forward::kNoApp;
+                if (f == Forward::kFailed) {
+                    out = "Error: couldn't reach the designElectronics app (is it still open?)";
+                    isErr = true;
+                }
             }
+            if (!answered) {  // this server's own design
+                out = text(call(name, args));
+                isErr = false;
+            }
+            item.set("text", out);
+            r.set("isError", isErr);
         } catch (const ToolError& e) {
             item.set("text", "Error: " + e.msg);
             r.set("isError", true);
@@ -1398,7 +1434,7 @@ std::string McpSession::callTool(const std::string& name, const Json& args, bool
     }
 }
 
-int runMcpServer(int connectPort, const std::string& token) {
+int runMcpServer(int connectPort, const std::string& token, McpAttach attach) {
     // Protocol messages go to the real stdout; anything else printed by the
     // library code (diagnostics) is redirected to stderr so it can't corrupt
     // the JSON-RPC stream.
@@ -1411,32 +1447,86 @@ int runMcpServer(int connectPort, const std::string& token) {
     Server server;
     loadUserPartModels();  // the user's .dezpart models are usable from the first call
 #ifdef DE_HAVE_NET
-    // proxy mode: tool calls go to the running app over 127.0.0.1
+    // Proxy mode: tool calls go to the running app over 127.0.0.1. The app tells
+    // us where its bridge is (--connect, the AI tab) or publishes a record we can
+    // find (live.h), so a client started by hand edits the design on screen.
     net::Sock appSock = net::kInvalid;
-    std::string appBuf;
+    std::string appBuf, appToken = token;
+    bool attached = false;      // attached to an app right now
+    bool everAttached = false;  // attached once: never fall back to a private copy afterwards
+    bool privateDesign = attach == McpAttach::kStandalone;
+
+    auto attachTo = [&](const LiveInstance& in) {
+        net::Sock s = net::connectLocal(in.port);
+        if (s == net::kInvalid) return false;
+        net::setTimeout(s, 900000);  // a simulation can keep the app busy for a while
+        appSock = s;
+        appToken = in.token;
+        attached = everAttached = true;
+        fprintf(stderr, "designElectronics: attached to the open app (pid %d)\n", in.pid);
+        return true;
+    };
+    auto findApp = [&]() {
+        for (const LiveInstance& in : live::instances())
+            if (live::hello(in) && attachTo(in)) return true;
+        return false;
+    };
+    auto ask = [&](const Json& req, std::string& out, bool& isErr, std::string& image) {
+        std::string line;
+        if (!net::sendAll(appSock, req.dump(-1) + "\n") || !net::readLine(appSock, appBuf, line)) {
+            net::closeSock(appSock);
+            appSock = net::kInvalid;
+            attached = false;
+            return false;
+        }
+        Json resp = Json::parse(line);
+        out = resp["text"].str();
+        isErr = resp["isError"].boolean();
+        image = resp["image"].str();  // look and layout tools send a picture back
+        return true;
+    };
+
     if (connectPort > 0) {
+        // the AI tab: it names its bridge and hands over the token
+        attached = everAttached = true;
         server.forward = [&](const std::string& name, const Json& args, std::string& text, bool& isError, std::string& image) {
             if (appSock == net::kInvalid) appSock = net::connectLocal(connectPort);
-            if (appSock == net::kInvalid) return false;
+            if (appSock == net::kInvalid) return Server::Forward::kFailed;
+            net::setTimeout(appSock, 900000);
             Json req = Json::object();
             req.set("token", token);
             req.set("name", name);
             req.set("arguments", args);
-            std::string line;
-            if (!net::sendAll(appSock, req.dump(-1) + "\n") || !net::readLine(appSock, appBuf, line)) {
-                net::closeSock(appSock);
-                appSock = net::kInvalid;
-                return false;
-            }
-            Json resp = Json::parse(line);
-            text = resp["text"].str();
-            isError = resp["isError"].boolean();
-            image = resp["image"].str();
-            return true;
+            return ask(req, text, isError, image) ? Server::Forward::kSent : Server::Forward::kFailed;
         };
+    } else if (attach != McpAttach::kStandalone) {
+        if (attach == McpAttach::kRequire && !findApp()) {
+            fprintf(stderr, "designElectronics: no running app to attach to\n");
+            return 1;
+        }
+        server.forward = [&](const std::string& name, const Json& args, std::string& text, bool& isError, std::string& image) {
+            if (privateDesign) return Server::Forward::kNoApp;  // the private design, and it stays private
+            if (appSock == net::kInvalid && !findApp()) {
+                bool required = attach == McpAttach::kRequire;
+                if (everAttached || required) return Server::Forward::kFailed;
+                // Changing anything here would make attaching later lose that work.
+                if (!isReadOnlyTool(name)) privateDesign = true;
+                return Server::Forward::kNoApp;
+            }
+            Json req = Json::object();
+            req.set("token", appToken);
+            req.set("name", name);
+            req.set("arguments", args);
+            return ask(req, text, isError, image) ? Server::Forward::kSent : Server::Forward::kFailed;
+        };
+        if (attach == McpAttach::kAuto) {
+            findApp();  // attach now when the app is there
+            if (!attached) fprintf(stderr, "designElectronics: no running app found, using this server's own design\n");
+        }
     }
+    server.connected = [&]() { return attached; };
 #else
-    (void)connectPort; (void)token;
+    (void)connectPort; (void)token; (void)attach;
 #endif
     std::string line;
     while (std::getline(std::cin, line)) {

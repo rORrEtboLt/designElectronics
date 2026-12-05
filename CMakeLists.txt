@@ -54,6 +54,7 @@ set(DE_SOURCES
   src/codec_h264.c
   src/codec_mp4.c
   src/net.cpp
+  src/live.cpp
   src/agent.cpp
   src/panels_ai.cpp
   src/partdata.cpp

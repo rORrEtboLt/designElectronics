@@ -95,6 +95,11 @@ jobs:
         shell: bash
         run: python3 tests/agent_bridge_test.py "${{ steps.bin.outputs.exe }}"
 
+      - name: MCP attach test (live app bridge)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: python3 tests/mcp_attach_test.py "${{ steps.bin.outputs.exe }}"
+
       - name: Share link test
         if: runner.os != 'Windows'
         shell: bash
