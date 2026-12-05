@@ -3,6 +3,7 @@
 #include <cstdio>
 
 #include "app.h"
+#include "colorcode.h"
 #include "logo.h"
 #include "partmodels.h"
 
@@ -184,7 +185,8 @@ std::vector<MenuItem> App::helpMenu() {
 }
 
 std::vector<MenuItem> App::allMenus() {
-    return {sub("File", fileMenu()), sub("Edit", editMenu()), sub("Part", partMenu()), sub("View", viewMenu()), sub("Routing & Simulation", routingMenu()), sub("Help", helpMenu())};
+    return {sub("File", fileMenu()), sub("Edit", editMenu()), sub("Part", partMenu()), sub("View", viewMenu()), sub("Routing & Simulation", routingMenu()),
+            sub("Tools", toolsMenu()), sub("Help", helpMenu())};
 }
 
 // ---------------------------------------------------------------------------
@@ -207,12 +209,12 @@ void App::drawTopBar() {
         Vec2 c(x + 14 * s, r.center().y);
         drawLogo(g, Rect(c.x - 15 * s, c.y - 15 * s, 30 * s, 30 * s));
         x += 34 * s;
-        const char* names[] = {"File", "Edit", "Part", "View", "Routing", "Help"};
-        for (int i = 0; i < 6; i++) {
+        const char* names[] = {"File", "Edit", "Part", "View", "Routing", "Tools", "Help"};
+        for (int i = 0; i < 7; i++) {
             float w = g.textWidth(names[i], 14 * s) + 20 * s;
             Rect b(x, y, w, h);
             if (ui.button(std::string("mnu") + names[i], b, names[i], BTN_FLAT)) {
-                std::vector<MenuItem> m = i == 0 ? fileMenu() : i == 1 ? editMenu() : i == 2 ? partMenu() : i == 3 ? viewMenu() : i == 4 ? routingMenu() : helpMenu();
+                std::vector<MenuItem> m = i == 0 ? fileMenu() : i == 1 ? editMenu() : i == 2 ? partMenu() : i == 3 ? viewMenu() : i == 4 ? routingMenu() : i == 5 ? toolsMenu() : helpMenu();
                 ui.openMenu(b, m);
             }
             x += w;
@@ -446,6 +448,15 @@ void App::drawInspector(Rect r) {
             Props merged = mergedProps(p->type, p->props);
             PartDefPtr def = p->def;  // keep alive while editing
             for (auto& pd : def->propDefs) {
+                // A resistor's value, band count, tolerance and temperature coefficient are
+                // edited together in the colour code calculator below.
+                if (p->type == "resistor" && (pd.key == "resistance" || pd.key == "bands" || pd.key == "tolerance" || pd.key == "tempco")) {
+                    if (pd.key != "resistance") continue;
+                    heading(std::string("Color code"));
+                    cc::Spec spec = cc::specFromProps(merged);
+                    if (colorCalcWidget("inspcc" + std::to_string(pid), x, y, w, spec, inspBandSel)) setPartProps(pid, cc::propsFromSpec(spec));
+                    continue;
+                }
                 label(pd.label);
                 std::string val = merged[pd.key];
                 if (ui.comboField("prop" + std::to_string(pid) + pd.key, Rect(x + lw, y, w - lw, rowH - 4 * s), val, pd.options, editableProp(pd)))

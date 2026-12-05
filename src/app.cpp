@@ -1,4 +1,5 @@
 #include "app.h"
+#include "colorcode.h"
 #include "logo.h"
 #include "partmodels.h"
 
@@ -830,12 +831,28 @@ void App::addNote() {
 }
 
 void App::setPartProp(int partId, const std::string& key, const std::string& value) {
+    setPartProps(partId, Props{{key, value}});
+}
+
+void App::setPartProps(int partId, const Props& values) {
     PartInst* p = doc.part(partId);
-    if (!p || p->prop(key) == value) return;
+    if (!p) return;
+    Props wanted = values;
+    // "4k7" and "R47" are resistances, not "4 kilo" and "R47": store the canonical text
+    // so the simulator, the BOM and the printed marking all read the same number.
+    auto r = wanted.find("resistance");
+    if (r != wanted.end() && p->type == "resistor") {
+ double ohms = cc::parseResistance(r->second, -1);
+        if (ohms >= 0) r->second = cc::formatOhms(ohms);
+    }
+    bool differs = false;
+    for (auto& kv : wanted) differs = differs || p->prop(kv.first) != kv.second;
+    if (!differs) return;
     checkpoint();
-    p->props[key] = value;
+    Props before = p->props;
+    for (auto& kv : wanted) p->props[kv.first] = kv.second;
     p->refresh();
-    if (!p->def) { p->props.erase(key); p->refresh(); }
+    if (!p->def) { p->props = before; p->refresh(); }
     doc.syncWireEnds();
     changed();
 }

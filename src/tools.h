@@ -86,12 +86,34 @@ bool checkSketch(const PartInst& part, int& errorLine, std::string& error);
 // Convenience: run a fresh simulation for `seconds` and return the final state.
 SimResult simulate(const Document& doc, const Connectivity& conn, const std::set<int>& pressedButtons, double seconds = 0.5);
 
+// Forward voltage of an LED colour in the real-time junction model; the SPICE export uses the
+// same value so both engines agree at the operating point.
+double ledForwardVoltage(const std::string& color);
+
 // ---- exporters ----
 bool exportGerberZip(const Document& doc, const Connectivity& conn, const std::string& zipPath, std::string* msg);
 std::string exportSvg(const Document& doc, const Connectivity& conn, int view);
 std::string exportBomCsv(const Document& doc);
 std::string exportNetlistXml(const Document& doc, const Connectivity& conn);
+struct SpiceOptions {
+    enum Analysis { OP, TRAN, AC, DC } analysis = OP;
+    double tstep = 1e-6, tstop = 1e-3;
+    double fstart = 1.0, fstop = 1e6;
+    int pointsPerDecade = 10;
+    std::string dcSource;
+    double dcStart = 0, dcStop = 5, dcStep = 0.5;
+    bool externalDigital = false;
+};
+struct SpiceNetlist {
+    std::string text;
+    std::map<std::string,int> nodeNet;
+    struct Ext { std::string srcName; int partId; int pin; double rout; };
+    std::vector<Ext> externals;
+    std::vector<std::string> skipped, warnings;
+};
+SpiceNetlist buildSpice(const Document&, const Connectivity&, const SpiceOptions& = SpiceOptions{});
 std::string exportSpice(const Document& doc, const Connectivity& conn);
+std::string exportSpice(const Document& doc, const Connectivity& conn, const SpiceOptions& options);
 
 // Store-only ZIP writer (no compression library needed).
 std::string makeZip(const std::vector<std::pair<std::string, std::string>>& files);

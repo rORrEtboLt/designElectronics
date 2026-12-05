@@ -878,6 +878,22 @@ void UI::drawIcon(const std::string& n, Rect r, uint32_t c) {
     else if (n == "chevron") { PL({{6, 9}, {12, 15}, {18, 9}}); }
     else if (n == "chevright") { PL({{9, 6}, {15, 12}, {9, 18}}); }
     else if (n == "wire") { g->fillCircle(P(5, 19), 2.5f * u, c); g->fillCircle(P(19, 5), 2.5f * u, c); PL({{5, 19}, {5, 12}, {19, 12}, {19, 5}}); }
+    // Drawing tools: an arrow for select, then one glyph per shape.
+    else if (n == "select") { g->fillConvex({P(5, 3), P(5, 19), P(9.5f, 14.5f), P(13, 20.5f), P(16.5f, 18.5f), P(13, 12.5f), P(18.5f, 12)}, c); }
+    else if (n == "rect") { g->strokeRoundRect(Rect(P(3.5f, 5.5f).x, P(3.5f, 5.5f).y, 17 * u, 13 * u), 1.5f * u, w, c); }
+    else if (n == "line") { L(4, 20, 20, 4); g->fillCircle(P(4, 20), 2.2f * u, c); g->fillCircle(P(20, 4), 2.2f * u, c); }
+    else if (n == "circle") { g->strokeCircle(P(12, 12), 8.5f * u, w, c); }
+    else if (n == "text") { L(5, 5, 19, 5); L(12, 5, 12, 19); L(8, 19, 16, 19); }
+    else if (n == "image") {  // a small picture: frame, sun and two hills
+        g->strokeRoundRect(Rect(P(3, 5).x, P(3, 5).y, 18 * u, 14 * u), 2 * u, w, c);
+        g->fillCircle(P(8.5f, 9.5f), 1.7f * u, c);
+        PL({{4.5f, 17}, {9.5f, 12}, {13, 15.5f}, {15.5f, 13}, {19.5f, 17}});
+    }
+    else if (n == "palette") {  // a resistor with three bands
+        g->strokeRoundRect(Rect(P(6, 8).x, P(6, 8).y, 12 * u, 8 * u), 3 * u, w, c);
+        L(2, 12, 6, 12); L(18, 12, 22, 12);
+        L(9.5f, 8, 9.5f, 16); L(12, 8, 12, 16); L(14.5f, 8, 14.5f, 16);
+    }
     else if (n == "copy") { g->strokeRoundRect(Rect(P(8, 8).x, P(8, 8).y, 12 * u, 12 * u), 2 * u, w, c); PL({{16, 4}, {4, 4}, {4, 16}}); }
     else if (n == "help") { g->strokeCircle(P(12, 12), 9 * u, w, c); A(12, 9.5f, 3, 180, 400); L(12, 13, 12, 14.5f); g->fillCircle(P(12, 17.5f), 1.3f * u, c); }
     else if (n == "bolt") { g->fillConvex({P(13, 2), P(5, 14), P(11, 14)}, c); g->fillConvex({P(11, 22), P(19, 10), P(13, 10)}, c); g->fillConvex({P(13, 2), P(11, 14), P(13, 10)}, c); g->fillConvex({P(11, 14), P(13, 10), P(11, 22)}, c); }

@@ -37,6 +37,13 @@ struct PartInst {
         auto it = m.find(k);
         return it == m.end() ? std::string() : it->second;
     }
+    // What is printed next to the part on the PCB silkscreen: reference + value, so
+    // changing the value in the Inspector changes the ink too.
+    std::string silkLabel() const {
+        if (!def || def->valueProp.empty() || def->valueProp == "pins" || def->netProp == "net") return label;
+        std::string v = prop(def->valueProp);
+        return v.empty() ? label : label + "  " + v;
+    }
     bool inView(int v) const { return def && def->inView(v); }
     Vec2 pinPos(int pin, int view) const { return place[view].apply(def->pins[pin].pos[view]); }
     Rect worldBounds(int view) const { return place[view].applyRect(def->bounds[view]); }

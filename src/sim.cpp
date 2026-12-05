@@ -306,6 +306,8 @@ const std::vector<SimQuantity>& simQuantities(const std::string& sim) {
     auto it = q.find(sim);
     return it == q.end() ? none : it->second;
 }
+// Public name for the LED forward voltage used by the SPICE export as well.
+double ledForwardVoltage(const std::string& color) { return ledVf(color); }
 
 // ---------------------------------------------------------------------------
 // Simulator

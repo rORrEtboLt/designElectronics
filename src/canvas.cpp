@@ -1155,7 +1155,7 @@ void App::drawCanvas(int v, const Camera& c, Rect vp, bool exporting) {
             if (shownPcb(p, LY_SILK)) drawPrims(p, PCB, c);
             if (showPartLabels && shownPcb(p, LY_LABELS) && p.type != "via" && p.type != "hole") {
                 Rect b = p.worldBounds(PCB);
-                g.text(S({b.x, b.y - 45}), p.label, 50 * z, rgba(255, 255, 255, 230), 0);
+                g.text(S({b.x, b.y - 45}), p.silkLabel(), 50 * z, rgba(255, 255, 255, 230), 0, FONT_MONO);
             }
         }
     } else {
