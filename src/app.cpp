@@ -521,8 +521,12 @@ void App::showAbout() {
                "",
                "Projects are single .dez files (plain JSON) that embed every part they use, so they open offline in any copy of designElectronics. No account, no server.",
                "",
-               "Built with SDL3. Fonts: Lato and Source Code Pro (SIL Open Font License)."},
-              {});
+               "Built with SDL3. Fonts: Lato and Source Code Pro (SIL Open Font License).",
+               "",
+               std::string("Sponsored by ") + kSponsorName + ". designElectronics is free; donations help keep it going."},
+              {{"treantlabs.com", []() { SDL_OpenURL(kSponsorUrl); }, false},
+               {"Donate", []() { SDL_OpenURL(kDonateUrl); }, false},
+               {"Close", nullptr, true}});  // Enter just closes; links open only when clicked
 }
 
 void App::showShortcuts() {

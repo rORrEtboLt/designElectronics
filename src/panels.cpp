@@ -176,6 +176,9 @@ std::vector<MenuItem> App::helpMenu() {
                       {});
         }),
         item("About designElectronics", [this]() { showAbout(); }),
+        MenuItem::sep(),
+        item("Donate…", []() { SDL_OpenURL(kDonateUrl); }),
+        item(std::string("Sponsored by ") + kSponsorName, []() { SDL_OpenURL(kSponsorUrl); }),
     };
 }
 
