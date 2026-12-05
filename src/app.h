@@ -219,6 +219,9 @@ public:
 
     // layout
     float userScale = 1.0f;
+    int uiFontSize = 14;  // View ▸ Settings: interface text size in points (12–20)
+    void loadUIFontSize();
+    void setUIFontSize(int points);
     bool compact = false;
     bool drawerParts = false, drawerInspector = false;
     std::string search;

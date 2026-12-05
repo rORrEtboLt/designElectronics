@@ -31,6 +31,7 @@
 #include "packages.h"
 #include "probe.h"
 #include "partmodels.h"
+#include "licenses.h"
 #include "ngspice_backend.h"
 
 #if DE_NGSPICE_DESKTOP
@@ -1695,6 +1696,15 @@ int selftest() {
     ngspiceBackendTests(failures);
 #endif
     colorCodeTests(failures);
+    {   // Help > About > Licences: the licence texts are compiled into every build
+        auto docs = licenseDocuments();
+        bool notices = false, mit = false;
+        for (auto& d : docs) {
+            if (d.first == "THIRD_PARTY_NOTICES.md" && d.second.find("libwebp") != std::string::npos && d.second.find("NanoSVG") != std::string::npos) notices = true;
+            if (d.first == "LICENSE" && d.second.find("MIT License") != std::string::npos) mit = true;
+        }
+        check(docs.size() == 2 && notices && mit, "licence notices are embedded (LICENSE and third-party notices)", failures);
+    }
     historyTests(failures);
     layerTests(failures);
     annoTests(failures);

@@ -90,6 +90,21 @@ add_custom_command(
   VERBATIM)
 list(APPEND DE_SOURCES ${DE_PART_BLOB})
 
+# Licence texts (LICENSE, THIRD_PARTY_NOTICES.md), compiled in so Help > About >
+# Licences can show them in every build, the web one included.
+set(DE_NOTICE_FILES
+  ${CMAKE_CURRENT_SOURCE_DIR}/LICENSE
+  ${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY_NOTICES.md)
+set(DE_LICENSE_BLOB ${CMAKE_CURRENT_BINARY_DIR}/licenses_blob.c)
+add_custom_command(
+  OUTPUT ${DE_LICENSE_BLOB}
+  COMMAND ${CMAKE_COMMAND} "-DOUT=${DE_LICENSE_BLOB}" "-DIN=${DE_NOTICE_FILES}" "-DSYMBOL=de_licenses"
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_parts.cmake
+  DEPENDS ${DE_NOTICE_FILES} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_parts.cmake
+  COMMENT "Embedding licence notices"
+  VERBATIM)
+list(APPEND DE_SOURCES src/licenses.cpp ${DE_LICENSE_BLOB})
+
 # ---------------------------------------------------------------------------
 # WebP decoding. The vendored libwebp (1.5.0, BSD, see third_party/libwebp/COPYING)
 # ships as a small static library holding only the decoder. The SSE2/SSE4.1 and NEON

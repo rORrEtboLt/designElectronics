@@ -65,6 +65,10 @@ inline const std::string& uiText(const std::string& key) {
         {"tool.hint.text", "Click to place a text box · Esc to finish"},
         {"tool.hint.wire", "Drag to draw a wire · its ends snap to pins · Esc to finish"},
         {"tool.hint.wire.sch", "Click start, then end · Right-click / Esc to exit"},
+        {"settings.font_size.note", "Follows system DPI scaling. Controls resize with the text to stay readable; the circuit itself keeps its size."},
+        {"settings.mouse_note", "A mouse button can only do the things in this list, so it can never delete anything."},
+        {"settings.add_bend_bound", "A key is bound to \"Add bend point\", so the middle button is a plain pan."},
+        {"settings.saved_hint", "Changes take effect immediately and are written to config.toml."},
     };
     auto it = kText.find(key);
     return it == kText.end() ? key : it->second;

@@ -1898,7 +1898,7 @@ void App::drawCanvas(int v, const Camera& c, Rect vp, bool exporting) {
         if (tipPart >= 0 && !in.touch) {
             const PartInst* p = doc.part(tipPart);
             if (p && tipPin >= 0 && tipPin < (int)p->def->pins.size()) {
-                std::string tip = p->label + " · " + p->def->pins[(size_t)tipPin].name;
+                std::string tip = p->pinAddress(tipPin);
                 if (simOn) {
                     int net = conn.netOf(p->id, tipPin);
                     if (net >= 0 && net < (int)sim.netVoltage.size()) {
@@ -1908,11 +1908,11 @@ void App::drawCanvas(int v, const Camera& c, Rect vp, bool exporting) {
                     }
                 }
                 float px = 13 * s;
-                float tw = g.textWidth(tip, px) + 16 * s;
+                float tw = g.textWidth(tip, px, FONT_MONO) + 16 * s;
                 Rect r(in.mouse.x + 14 * s, in.mouse.y + 18 * s, tw, 26 * s);
                 if (r.r() > vp.r()) r.x = in.mouse.x - tw - 8 * s;
                 g.fillRoundRect(r, 5 * s, rgba(40, 40, 46, 235));
-                g.text({r.x + 8 * s, r.center().y}, tip, px, rgba(255, 255, 255), 0);
+                g.text({r.x + 8 * s, r.center().y}, tip, px, rgba(255, 255, 255), 0, FONT_MONO);
             }
         }
         // what the next click does while a wire is being routed

@@ -524,12 +524,10 @@ void App::drawInspector(Rect r) {
             if (!p->def->isBreadboard && p->def->pins.size() <= 40) {
                 for (size_t i = 0; i < p->def->pins.size(); i++) {
                     int net = conn.netOf(p->id, (int)i);
-                    std::string line = p->def->pins[i].name + "  →  " + conn.netName(net);
-                    if (simOn && net >= 0 && net < (int)sim.netVoltage.size()) {
-                        snprintf(buf, sizeof buf, "  (%.2f V)", sim.netVoltage[(size_t)net]);
-                        line += buf;
-                    }
-                    g.text({x + 6 * s, y + 9 * s}, line, 12 * s, conn.pinConnectedInView(view, p->id, (int)i) ? ui.th.text : ui.th.textDim, 0);
+                    std::string line = p->pinAddress((int)i) + "  →  " + conn.netName(net);
+                    if (simOn && net >= 0 && net < (int)sim.netVoltage.size())
+                        line += "  (" + num(sim.netVoltage[(size_t)net], 2) + " V)";
+                    g.text({x + 6 * s, y + 9 * s}, line, 12 * s, conn.pinConnectedInView(view, p->id, (int)i) ? ui.th.text : ui.th.textDim, 0, FONT_MONO);
                     y += 19 * s;
                 }
             }
@@ -559,9 +557,9 @@ void App::drawInspector(Rect r) {
                 std::string t = e == 0 ? "From: " : "To: ";
                 if (end.attached()) {
                     const PartInst* p = doc.part(end.part);
-                    t += p ? p->label + " · " + p->def->pins[(size_t)end.pin].name : "?";
-                } else t += "(not attached)";
-                g.text({x, y + 9 * s}, t, 12.5f * s, end.attached() ? ui.th.text : ui.th.danger, 0);
+                    t += p ? p->pinAddress(end.pin) : "?";
+                } else t += std::string("(not attached)");
+                g.text({x, y + 9 * s}, t, 12.5f * s, end.attached() ? ui.th.text : ui.th.danger, 0, FONT_MONO);
                 y += 20 * s;
             }
             if (wr->view == BB) {

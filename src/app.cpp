@@ -2,6 +2,7 @@
 #include "colorcode.h"
 #include "logo.h"
 #include "partmodels.h"
+#include "licenses.h"
 #include "settings.h"
 #include "textfmt.h"
 #include "uitext.h"
@@ -44,6 +45,7 @@ bool App::init(int argc, char** argv) {
     loadGitHubSettings();
     loadWirePrefs();  // colours and widths the user picked for new wires
     loadBindings();   // keyboard and mouse mapping
+    loadUIFontSize(); // interface text size from View ▸ Settings
     webRegisterApp(this);
     if (SDL_Surface* icon = makeLogoSurface(256)) {
         SDL_SetWindowIcon(win, icon);
@@ -145,7 +147,7 @@ void App::layout() {
     float density = SDL_GetWindowPixelDensity(win);
     float display = SDL_GetWindowDisplayScale(win);
     float base = std::max(1.0f, display);
-    ui.s = base * userScale;
+    ui.s = base * userScale * (float)uiFontSize / 14.f;  // View ▸ Settings text size, 14 = normal
     float s = ui.s;
     compact = (float)winW / s < 860;
     SDL_Rect safe{0, 0, winW, winH};
@@ -645,10 +647,11 @@ void App::showAbout() {
                "",
                "Projects are single .dez files (plain JSON) that embed every part they use, so they open offline in any copy of designElectronics. No account, no server.",
                "",
-               "Built with SDL3. Fonts: Lato and Source Code Pro (SIL Open Font License).",
+               "Built with SDL3, stb_image, NanoSVG and libwebp. Fonts: Lato and Source Code Pro (SIL Open Font License). Licences lists every component and its licence.",
                "",
                std::string("Sponsored by ") + kSponsorName + ". designElectronics is free; donations help keep it going."},
-              {{"treantlabs.com", []() { SDL_OpenURL(kSponsorUrl); }, false},
+              {{"Licences", [this]() { openSourceLicenses(ui); }, false},
+               {"treantlabs.com", []() { SDL_OpenURL(kSponsorUrl); }, false},
                {"Donate", []() { SDL_OpenURL(kDonateUrl); }, false},
                {"Close", nullptr, true}});  // Enter just closes; links open only when clicked
 }

@@ -38,6 +38,15 @@ std::string fileBaseName(const std::string& path) {
 // Document
 // ---------------------------------------------------------------------------
 
+// "R1.anode", "U2.GPIO5", "BB1.a12": the address of a pin as it is shown to the user
+// (tooltips, inspector), always in the monospaced face.
+std::string PartInst::pinAddress(int index) const {
+    if (!def || index < 0 || index >= (int)def->pins.size()) return label + ".?";
+    const PinDef& pin = def->pins[(size_t)index];
+    if (def->isBreadboard) return label + "." + pin.id;
+    return label + "." + (pin.name.empty() ? pin.id : pin.name);
+}
+
 void Document::clear() {
     uid.clear();
     git = GitLink();
