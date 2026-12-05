@@ -57,6 +57,8 @@ set(DE_SOURCES
   src/agent.cpp
   src/panels_ai.cpp
   src/partdata.cpp
+  src/fritzing.cpp
+  src/app_fritzing.cpp
 )
 
 # Parts library data (parts/*.txt), compiled in.

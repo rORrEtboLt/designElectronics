@@ -33,7 +33,8 @@ y axis points down. Breadboard holes are 100 mil apart.
   "parts":   [ ... ],
   "wires":   [ ... ],
   "notes_":  [ ... ],              // sticky notes on the canvas
-  "library": [ ... ]               // embedded part definitions
+  "library": [ ... ],              // embedded part definitions
+  "skins":   [ ... ]               // optional: borrowed breadboard looks (see below)
 }
 ```
 
@@ -51,6 +52,7 @@ y axis points down. Breadboard holes are 100 mil apart.
     "pcb":        { "at": [500, 400], "flip": true, "hidden": true }
   },
   "locked": true,                  // optional: can't be moved or deleted in the editor
+  "skin": "fz-1a2b3c4d5e6f7a8b",   // optional: breadboard look from the top-level "skins" list
   "code": "void setup() {…}\nvoid loop() {…}"  // optional: the board's program (Arduino sketch)
 }
 ```
@@ -58,6 +60,28 @@ y axis points down. Breadboard holes are 100 mil apart.
 `rot` is clockwise in degrees (0, 90, 180, 270), applied after `flip`, which
 mirrors horizontally. `hidden` hides the part in that view only; it is purely
 visual (the part still connects, simulates and exports).
+
+## Skins (borrowed breadboard looks)
+
+A skin replaces a part's breadboard drawing and breadboard pin positions and
+nothing else: type, properties, simulation, schematic and PCB footprint stay
+the part's own. Skins come from Fritzing parts (Part ▸ Use a Fritzing Look…),
+converted to primitives on import so no SVG renderer is needed to open the file.
+
+```jsonc
+{
+  "id": "fz-1a2b3c4d5e6f7a8b",
+  "for": "esp32_devkit30",                  // part type the pin mapping was made for
+  "title": "ESP32 DEVKIT V1",               // attribution of the artwork
+  "source": "esp32_devkit_v1.fzpz",
+  "author": "…",
+  "license": "…",
+  "pins": { "GPIO23": [1400, 0], … },       // pin id -> breadboard position (part coordinates)
+  "graphics": [ … ]                         // breadboard primitives, as in part definitions
+}
+```
+
+A reader that doesn't know skins ignores them and draws the part's own look.
 
 ## Wires and traces
 
@@ -156,7 +180,8 @@ pads.
 | `circle` | `c`, `r`, `fill`, `stroke`, `w` |
 | `arc` | `c`, `r`, `a0`, `a1` (degrees, 0 = +x, clockwise), `w`, `stroke` |
 | `poly` | `pts` — filled polygon if `fill` is set, otherwise a polyline |
-| `text` | `at` (vertical centre), `text`, `size`, `align` (0 left, 1 centre, 2 right), `fill` |
+| `mesh` | `tris` — flat `[x, y, x, y, …]` list, three points per filled triangle; `fill` (imported artwork) |
+| `text` | `at` (vertical centre), `text`, `size`, `align` (0 left, 1 centre, 2 right), `fill`, optional `rot` (clockwise degrees) |
 
 Colours are `#rrggbb` or `#rrggbbaa`. Optional `tag`: `1` marks an LED lens
 (glows in simulation), `2` marks a meter display (shows the simulated reading),

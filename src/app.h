@@ -21,6 +21,7 @@
 enum CanvasLayer { LY_PARTS, LY_WIRES, LY_LABELS, LY_NOTES, LY_RATSNEST, LY_BOARD, LY_COPPER_BOTTOM, LY_COPPER_TOP, LY_PADS, LY_SILK, LY_COUNT };
 
 class App;
+struct FzPart;
 // web.cpp — browser glue (no-ops on native builds)
 void webRegisterApp(App* app);
 void webSaveAndDownload(const std::string& name, const std::function<void(const std::string&)>& write);
@@ -193,6 +194,14 @@ public:
     void openDialog();
     void exportFile(const std::string& kind);
     void importPartDialog();
+    // ---- app_fritzing.cpp: Fritzing parts (.fzpz) ----
+    void importFritzingDialog(bool asLook);  // asLook: lend the artwork to the selected part(s)
+    void importFritzing(const std::string& path);
+    bool fritzingAsLook = false;
+    bool canTakeLook(const PartInst& p) const;
+    void applyFritzingLook(const FzPart& fz, const std::set<int>& parts);
+    void addFritzingPart(const FzPart& fz);
+    void removeLook(const std::set<int>& parts);
     void loadExample(size_t i);
     void autosave(bool force);
     std::string autosavePath() const;

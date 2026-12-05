@@ -66,6 +66,7 @@ std::vector<MenuItem> App::fileMenu() {
         MenuItem::sep(),
         sub("Export", exp),
         item("Import Part (.dezpart)…", [this]() { importPartDialog(); }),
+        item("Import Fritzing Part (.fzpz)…", [this]() { importFritzingDialog(false); }),
     };
 #if !defined(SDL_PLATFORM_IOS) && !defined(SDL_PLATFORM_ANDROID)
     m.push_back(MenuItem::sep());
@@ -97,6 +98,8 @@ std::vector<MenuItem> App::editMenu() {
 
 std::vector<MenuItem> App::partMenu() {
     bool any = !selParts.empty();
+    bool lookable = false, skinned = false;
+    for (int id : selParts) if (const PartInst* p = doc.part(id)) { lookable |= canTakeLook(*p); skinned |= !p->skin.empty(); }
     return {
         item("Rotate 90° Clockwise", [this]() { rotateSelection(1); }, "R", any),
         item("Rotate 90° Counter-clockwise", [this]() { rotateSelection(-1); }, "⇧R", any),
@@ -107,6 +110,9 @@ std::vector<MenuItem> App::partMenu() {
         MenuItem::sep(),
         item("Export Part Definition…", [this]() { exportFile("part"); }, "", selParts.size() == 1),
         item("Import Part…", [this]() { importPartDialog(); }),
+        MenuItem::sep(),
+        item("Use a Fritzing Look…", [this]() { importFritzingDialog(true); }, "", lookable),
+        item("Use Own Look", [this]() { removeLook(selParts); }, "", skinned),
     };
 }
 
@@ -386,6 +392,13 @@ void App::drawInspector(Rect r) {
             y += 82 * s;
             float dh = ui.wrappedText(Rect(x, y, w, 0), p->def->description, ui.th.textDim, 12.5f * s);
             y += dh + 6 * s;
+            if (const PartSkin* sk = p->skin.empty() ? nullptr : findSkin(p->skin)) {
+                // borrowed artwork: say whose it is
+                std::string who = "Breadboard look: " + sk->title + (sk->author.empty() ? "" : " by " + sk->author) + " (" + sk->source + "). " + sk->license + ".";
+                y += ui.wrappedText(Rect(x, y, w, 0), who, ui.th.textDim, 12 * s) + 6 * s;
+                if (ui.button("ownlook", Rect(x, y, w, rowH - 4 * s), "Use Own Look")) { std::set<int> one = {pid}; removeLook(one); }
+                y += rowH + 2 * s;
+            }
 
             heading("PROPERTIES");
             label("Label");

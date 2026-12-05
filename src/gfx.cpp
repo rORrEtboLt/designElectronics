@@ -374,6 +374,10 @@ void Gfx::fillPoly(const std::vector<Vec2>& in, uint32_t col) {
     polyline(in, 1.0f, col, true);
 }
 
+void Gfx::fillTris(const std::vector<Vec2>& p, uint32_t col) {
+    for (size_t i = 0; i + 2 < p.size(); i += 3) tri(p[i], p[i + 1], p[i + 2], col, col, col);
+}
+
 void Gfx::radialGlow(Vec2 c, float r, uint32_t col) {
     int n = 48;
     uint32_t t = withAlpha(col, 0);

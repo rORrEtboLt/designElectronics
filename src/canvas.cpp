@@ -818,6 +818,10 @@ std::vector<MenuItem> App::contextMenu(const Hit& h) {
         m.push_back(item("Bring to Front", [this]() { bringToFront(true); }));
         m.push_back(item("Send to Back", [this]() { bringToFront(false); }));
         m.push_back(item("Export Part Definition…", [this]() { exportFile("part"); }));
+        if (const PartInst* hp = doc.part(h.part)) {
+            if (canTakeLook(*hp)) m.push_back(item("Use a Fritzing Look…", [this]() { importFritzingDialog(true); }));
+            if (!hp->skin.empty()) m.push_back(item("Use Own Look", [this]() { removeLook(selParts); }));
+        }
         if (const PartInst* hp = doc.part(h.part))
             if (hp->def->sim == "board" || hp->def->sim == "mcu") {
                 int pid = hp->id;
@@ -943,6 +947,13 @@ void App::drawPrims(const PartInst& p, int v, const Camera& c, bool forIcon) {
                 if ((stroke & 0xFF) && w > 0) g.polyline(pts, w, stroke, (fill & 0xFF) != 0);
                 break;
             }
+            case Prim::MESH: {
+                std::vector<Vec2> pts;
+                pts.reserve(pr.pts.size());
+                for (auto& q : pr.pts) pts.push_back(S(q));
+                if (fill & 0xFF) g.fillTris(pts, fill);
+                break;
+            }
             case Prim::TEXT: {
                 float px = pr.size * z;
                 if (px < 4.5f) break;
@@ -954,7 +965,7 @@ void App::drawPrims(const PartInst& p, int v, const Camera& c, bool forIcon) {
                 }
                 int align = pr.align;
                 if (xf.flip) align = 2 - align;
-                float ang = xf.rot == 1 ? 90.f : xf.rot == 3 ? -90.f : 0.f;
+                float ang = (xf.rot == 1 ? 90.f : xf.rot == 3 ? -90.f : 0.f) + (xf.flip ? -pr.a0 : pr.a0);
                 FontFace face = pr.tag == 2 ? FONT_MONO : FONT_UI;
                 g.text(S(pr.a), text, px, fill, align, face, ang);
                 break;

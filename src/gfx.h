@@ -37,6 +37,7 @@ public:
     void arc(Vec2 c, float r, float a0deg, float a1deg, float w, uint32_t col);
     void fillConvex(const std::vector<Vec2>& pts, uint32_t col);
     void fillPoly(const std::vector<Vec2>& pts, uint32_t col);  // ear clipping, any simple polygon
+    void fillTris(const std::vector<Vec2>& pts, uint32_t col);  // ready-made triangles, 3 points each
     void radialGlow(Vec2 c, float r, uint32_t col);
 
     // text: pos.y is the vertical centre; align 0 left, 1 centre, 2 right

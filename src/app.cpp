@@ -266,6 +266,7 @@ static bool endsWith(const std::string& s, const std::string& suf) {
 }
 
 bool App::loadFile(const std::string& path) {
+    if (endsWith(path, ".fzpz") || endsWith(path, ".fzp")) { importFritzing(path); return true; }
     bool ok = false;
     std::string text = readTextFile(path, &ok);
     if (!ok) { ui.dialog("Could not open file", {path, SDL_GetError()}, {}); return false; }
@@ -414,6 +415,17 @@ void App::importPartDialog() {
 #endif
     static const SDL_DialogFileFilter f[] = {{"designElectronics part", "dezpart;json"}};
     auto* ctx = new DialogCtx{this, [this](const std::string& p) { loadFile(p); }, nullptr};
+    SDL_ShowOpenFileDialog(dialogCallback, ctx, win, f, 1, documentsDir().c_str(), false);
+}
+
+void App::importFritzingDialog(bool asLook) {
+    fritzingAsLook = asLook;
+#ifdef __EMSCRIPTEN__
+    webPickFile(".fzpz,.fzp");
+    return;
+#endif
+    static const SDL_DialogFileFilter f[] = {{"Fritzing part", "fzpz;fzp"}};
+    auto* ctx = new DialogCtx{this, [this](const std::string& p) { importFritzing(p); }, nullptr};
     SDL_ShowOpenFileDialog(dialogCallback, ctx, win, f, 1, documentsDir().c_str(), false);
 }
 
@@ -1004,7 +1016,10 @@ SDL_AppResult App::event(const SDL_Event& e) {
         case SDL_EVENT_DROP_FILE: {
             std::string path = e.drop.data ? e.drop.data : "";
             if (!path.empty()) runOnMain([this, path]() {
-                if (endsWith(path, ".dezpart")) loadFile(path);
+                if (endsWith(path, ".dezpart") || endsWith(path, ".fzpz") || endsWith(path, ".fzp")) {
+                    fritzingAsLook = false;  // dropped: ask what to do with it
+                    loadFile(path);
+                }
                 else confirmDiscard([this, path]() { loadFile(path); });
             });
             break;

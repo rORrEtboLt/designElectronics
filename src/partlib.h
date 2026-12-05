@@ -25,7 +25,7 @@ uint32_t parseColor(const std::string& s, uint32_t def = rgba(0, 0, 0));
 std::string colorToHex(uint32_t c);
 
 struct Prim {
-    enum Kind { LINE, RECT, CIRCLE, TEXT, POLY, ARC };
+    enum Kind { LINE, RECT, CIRCLE, TEXT, POLY, ARC, MESH };
     Kind kind = LINE;
     Vec2 a, b;                  // line ends | rect min/max | circle/arc center (a) | text anchor (a)
     float r = 0;                // circle/arc radius, rect corner radius
@@ -34,8 +34,8 @@ struct Prim {
     std::string text;
     float size = 60;            // text height
     int align = 1;              // 0 left, 1 center, 2 right
-    std::vector<Vec2> pts;      // polygon (filled/closed) or polyline (stroke only)
-    float a0 = 0, a1 = 0;       // arc start/end in degrees (0 = +x, clockwise on screen)
+    std::vector<Vec2> pts;      // polygon (filled/closed) or polyline (stroke only); MESH: filled triangles, 3 points each
+    float a0 = 0, a1 = 0;       // arc start/end in degrees (0 = +x, clockwise on screen); TEXT: a0 = turn, clockwise degrees
     int tag = 0;                // 1 = LED lens (glows in simulation), 2 = meter display text
 };
 
@@ -121,6 +121,26 @@ bool isCustomType(const std::string& type);
 
 Json partDefToJson(const PartDef& def);
 bool partDefFromJson(const Json& j, PartDef& out, std::string* err = nullptr);
+
+// A breadboard look borrowed from elsewhere (a Fritzing part's artwork) for a
+// part that keeps its own behaviour: the part's type, simulation, schematic and
+// PCB stay as they are; only its breadboard drawing and pin positions change.
+// Skins travel inside .dez files, so a design opens with its looks anywhere.
+struct PartSkin {
+    std::string id;                    // "fz-…", unique per artwork + pin mapping
+    std::string forType;               // part type the pin mapping was made for
+    std::string title, source, author, license;  // attribution of the artwork
+    std::vector<Prim> gfx;             // breadboard drawing, in the part's own coordinates
+    std::map<std::string, Vec2> pins;  // pin id -> breadboard position
+};
+void registerSkin(const PartSkin& skin);
+const PartSkin* findSkin(const std::string& id);
+// `base` with the skin's breadboard look (base itself when the skin is unknown).
+PartDefPtr skinnedDef(const PartDefPtr& base, const std::string& skinId);
+Json skinToJson(const PartSkin& s);
+bool skinFromJson(const Json& j, PartSkin& out);
+Json primsToJson(const std::vector<Prim>& prims);
+std::vector<Prim> primsFromJson(const Json& arr);
 
 // Problems in the parts/*.txt library (bad pin lists, packages, overlapping
 // pads); empty when everything checks out. Used by --selftest.

@@ -9,6 +9,7 @@
 //   designElectronics --mcp                     run as an MCP server on stdin/stdout (for AI assistants)
 //   designElectronics --screenshot OUT.png [--example N] [--view bb|sch|pcb] [--sim]
 //                     [--autoroute] [--tidy] [--size WxH] [--drawer parts|inspector] [--select N]
+//                     [--fritzing PART.fzpz]   (the selected part takes its look; no selection: added)
 #define SDL_MAIN_USE_CALLBACKS 1
 #include <cmath>
 #include <cctype>
@@ -19,6 +20,7 @@
 #include <cstring>
 
 #include "app.h"
+#include "fritzing.h"
 #include "history.h"
 #include "logo.h"
 #include "mcp.h"
@@ -701,6 +703,102 @@ int githubSelftest() {
     return failures ? 1 : 0;
 }
 
+// ---- Fritzing parts: inflate, zip, SVG conversion, pin matching, looks in .dez files ----
+void fritzingTests(int& failures) {
+    printf("Fritzing import:\n");
+    std::string out;
+    check(inflateRaw(std::string("\xcb\x48\xcd\xc9\xc9\x57\xc8\x40\x22\xd3\x8a\x32\x4b\xaa\x32\xf3\xd2\x01", 18), out) &&
+              out == "hello hello hello fritzing", "inflate: fixed Huffman block", failures);
+    static const char dyn[] =
+        "\x7d\xd3\x3d\x0a\x83\x40\x10\xc5\xf1\x3e\xa7\x90\xbd\x40\x7c\x33\x7e\x82\xa6\x0d\xa9\x92\x2b\x88\x5a\xa4\xc8\x0a\x92\xfb\x23\x69\xc2"
+        "\xbc\xc2\x57\x2e\xfc\x99\x65\xe7\xc7\x0e\xf3\x96\xf3\x3a\x7f\xb7\xbd\x78\x2f\x63\xfa\x9f\xca\x54\xe4\xe9\xb3\x8e\xe9\xfe\x7a\x3c\xcb"
+        "\x74\xbd\x5d\x86\x93\x12\xb1\x6c\x55\x69\xb1\x44\xa5\x52\x8f\xa9\x41\xa5\x15\xa5\x9d\x4a\xeb\x98\x7a\xad\xd2\x86\xa6\xaa\xb2\x8d\x65"
+        "\xaf\xca\x8e\xde\xdf\xa8\xb4\xa7\xeb\x5d\xee\x9f\xa8\x5c\x5b\x11\x96\x4b\x2d\x10\x97\xd4\x02\x71\x41\x72\x81\xbc\x20\xbd\x40\x60\x26"
+        "\xc1\x40\x62\x2e\xc9\x40\x66\x2e\xd1\x40\x6a\x12\x0d\xa4\x06\xa9\x66\xa4\x66\x52\xcd\x48\xcd\xf4\x1f\x23\x35\x97\x6c\xc6\x6c\xbf\xf4\x00";
+    std::string want;
+    for (int i = 0; i < 24; i++) want += "<connector id=\"connector" + std::to_string(i) + "\" name=\"GPIO" + std::to_string((i * 7) % 40) + "\"/>\n";
+    out.clear();
+    check(inflateRaw(std::string(dyn, sizeof dyn - 1), out) && out == want, "inflate: dynamic Huffman block", failures);
+    out.clear();
+    check(!inflateRaw(std::string("\x07\x00", 2), out), "inflate: rejects a bad block type", failures);
+
+    // a filled square with a square hole (even-odd): the triangles cover exactly the ring
+    std::map<std::string, Rect> b;
+    auto prims = svgToPrims("<svg xmlns='http://www.w3.org/2000/svg' width='1in' height='1in' viewBox='0 0 100 100'>"
+                            "<path id='ring' fill-rule='evenodd' fill='#123456' d='M10 10h40v30H10z M20 20h20v10H20z'/></svg>",
+                            {"ring"}, b);
+    double area = 0;
+    for (auto& p : prims)
+        if (p.kind == Prim::MESH)
+            for (size_t i = 0; i + 2 < p.pts.size(); i += 3) area += std::fabs(cross(p.pts[i + 1] - p.pts[i], p.pts[i + 2] - p.pts[i])) / 2;
+    check(std::fabs(area - (400.0 * 300 - 200.0 * 100)) < 1, "SVG: a path with a hole fills only the ring (10 mil per unit)", failures);
+    check(b.count("ring") && std::fabs(b["ring"].center().x - 300) < 0.5f && std::fabs(b["ring"].center().y - 250) < 0.5f, "SVG: element bounds in mils", failures);
+
+    // A 30-pin ESP32 DevKit V1 drawn upright (ours lies flat), Fritzing pin names, in a .fzpz.
+    const char* top[] = {"VIN", "GND", "D13", "D12", "D14", "D27", "D26", "D25", "D33", "D32", "D35", "D34", "VN", "VP", "EN"};
+    const char* bot[] = {"3V3", "GND", "D15", "D2", "D4", "RX2", "TX2", "D5", "D18", "D19", "D21", "RX0", "TX0", "D22", "D23"};
+    std::string fzp = "<?xml version='1.0'?><module moduleId='esp32test'><title>ESP32 test</title><author>Tester</author>"
+                      "<views><breadboardView><layers image='breadboard/esp.svg'/></breadboardView></views><connectors>";
+    std::string pins;
+    for (int i = 0; i < 30; i++) {
+        bool t = i < 15;
+        int k = t ? i : i - 15;
+        float x = t ? 110.f : 10.f, y = 15.f + 10.f * (float)k;
+        fzp += "<connector id='connector" + std::to_string(i) + "' name='" + (t ? top[k] : bot[k]) +
+               "'><views><breadboardView><p layer='breadboard' svgId='connector" + std::to_string(i) + "pin'/></breadboardView></views></connector>";
+        char r[160];
+        snprintf(r, sizeof r, "<rect id='connector%dpin' class='pin' x='%g' y='%g' width='6' height='6'/>", i, x - 3, y - 3);
+        pins += r;
+    }
+    fzp += "</connectors></module>";
+    std::string svg = "<svg xmlns='http://www.w3.org/2000/svg' width='1.2in' height='1.8in' viewBox='0 0 120 180'>"
+                      "<style>.pin{fill:url(#g)} .board{fill:#1d3f7a}</style><defs><linearGradient id='g'><stop stop-color='#c8a040'/></linearGradient></defs>"
+                      "<rect class='board' x='2' y='2' width='116' height='176' rx='4'/><text x='60' y='12' font-size='5' fill='white'>ESP32</text>" + pins + "</svg>";
+    std::map<std::string, std::string> files;
+    check(unzipArchive(makeZip({{"part.esp.fzp", fzp}, {"svg.breadboard.esp.svg", svg}}), files, nullptr) && files.size() == 2, "zip: read back an archive", failures);
+    FzPart fz;
+    std::string err;
+    bool parsed = parseFritzingPart(files, fz, &err);
+    check(parsed && fz.conns.size() == 30 && fz.title == "ESP32 test", "fzp: 30 connectors and a title", failures);
+    check(parsed && fz.conns[0].hasBB && std::fabs(fz.conns[0].bb.x - 1100) < 0.5f && std::fabs(fz.conns[0].bb.y - 150) < 0.5f, "fzp: connector position from the drawing", failures);
+    PartDefPtr base = getPartDef("esp32_devkit30", {});
+    PartSkin skin;
+    std::string rep;
+    bool skinned = parsed && base && makeFritzingSkin(fz, *base, skin, &rep);
+    int exact = 0;
+    if (skinned)
+        for (auto& p : base->pins) { auto it = skin.pins.find(p.id); if (it != skin.pins.end() && dist(it->second, p.pos[BB]) < 1) exact++; }
+    check(skinned && exact == 30, ("look: all 30 pins land on the board's own pins (" + rep + ")").c_str(), failures);
+    check(skinned && rep.find("turned") != std::string::npos, "look: the upright drawing is turned to lie flat", failures);
+    PartDefPtr other = getPartDef("arduino_uno", {});
+    PartSkin bad;
+    check(other && !makeFritzingSkin(fz, *other, bad, &rep), "look: refused for a part whose pins don't match", failures);
+
+    if (skinned) {
+        registerSkin(skin);
+        Document d;
+        PartInst& p = d.addPart("esp32_devkit30", {}, {0, 0});
+        p.skin = skin.id;
+        p.refresh();
+        int gp = p.def->pinIndex(p.def->pins[5].id);
+        Vec2 before = p.def->pins[(size_t)gp].pos[BB];
+        bool hasMesh = false;
+        for (auto& pr : p.def->gfx[BB]) hasMesh |= pr.kind == Prim::MESH || pr.kind == Prim::RECT;
+        std::string text = d.serialize();
+        Document back;
+        std::string e2;
+        bool ok = back.deserialize(text, &e2);
+        check(ok && text.find("\"skins\"") != std::string::npos && !back.parts.empty() && back.parts[0].skin == skin.id &&
+                  dist(back.parts[0].def->pins[(size_t)gp].pos[BB], before) < 0.01f && hasMesh,
+              "look: saved in the .dez and restored on open", failures);
+        check(back.parts.size() == 1 && back.parts[0].def->sim == base->sim && back.parts[0].def->gfx[SCH].size() == base->gfx[SCH].size(),
+              "look: simulation and schematic unchanged", failures);
+    }
+    PartDef nd = fritzingPartDef(fz);
+    check(nd.pins.size() == 30 && nd.inView(BB) && nd.inView(SCH) && !nd.inView(PCB) && nd.type.rfind("fz_", 0) == 0,
+          "new part: breadboard drawing and a schematic box", failures);
+}
+
 int selftest() {
     int failures = 0;
     printf("designElectronics %s self-test\n", kAppVersion);
@@ -811,6 +909,7 @@ int selftest() {
     specTests(failures);
     elideTests(failures);
     droneTests(failures);
+    fritzingTests(failures);
     printf(failures ? "\n%d FAILURE(S)\n" : "\nAll tests passed.\n", failures);
     return failures ? 1 : 0;
 }
@@ -849,6 +948,7 @@ struct Screenshot {
     int example = -1;
     int view = -1;
     bool sim = false, route = false, tidy = false;
+    std::string fritzing;
     int w = 0, h = 0;
     std::string drawer;
     int select = -1;
@@ -1015,6 +1115,7 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv) {
         else if (a == "--menu") g_shot.menu = next();
         else if (a == "--sheet") g_shot.sheet = next();
         else if (a == "--open-code") g_shot.openCode = true;
+        else if (a == "--fritzing") g_shot.fritzing = next();
         else if (a == "--ai") g_shot.ai = next();
         else if (a == "--events") {
             // "frame:d:x:y,frame:m:x:y,frame:u:x:y,frame:k:keycode:0"
@@ -1082,6 +1183,10 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv) {
         if (g_shot.tidy) { for (int v = 0; v < NUM_VIEWS; v++) tidyWires(g_app->doc, v); g_app->doc.syncWireEnds(); g_app->doc.touch(); }
         if (g_shot.sim) g_app->simOn = true;
         if (g_shot.select >= 0 && g_shot.select < (int)g_app->doc.parts.size()) g_app->selParts = {g_app->doc.parts[(size_t)g_shot.select].id};
+        if (!g_shot.fritzing.empty()) {  // lend a Fritzing part's look to the selected part (or add it)
+            g_app->fritzingAsLook = !g_app->selParts.empty();
+            g_app->importFritzing(g_shot.fritzing);
+        }
         // screenshots are for sharing: no local file path or "Opened…" toast in them
         g_app->filePath.clear();
         g_app->ui.toast("", 0);
