@@ -43,6 +43,8 @@ enum DragMode {
     DRAG_RUBBER,
     DRAG_NOTE_RESIZE,
     DRAG_BIN,
+    DRAG_WIRE_SEG,     // a straight run of a right-angle wire, moved sideways
+    DRAG_ROUTE,        // click-to-route: a new wire follows the pointer; clicks add corners, a pin ends it
 };
 
 // What is under the pointer in the canvas.
@@ -92,6 +94,13 @@ public:
     Vec2 lastMouse;
     bool prevMiddle = false;
     int wireTargetPart = -1, wireTargetPin = -1;
+    // click-to-route (DRAG_ROUTE): the corners placed so far, starting at the first pin
+    std::vector<Vec2> routePts;
+    bool routeColorSet = false;     // the colour was picked with a digit key: don't auto-colour
+    bool routeFirstHoriz = true;    // the run out of the last corner goes horizontally first
+    // DRAG_WIRE_SEG: the dragged run (points dragBend and dragBend+1) as it was at the press
+    Vec2 segStartA, segStartB;
+    bool segHorizontal = false;
 
     // undo
     std::vector<std::string> undoStack, redoStack;
@@ -332,7 +341,14 @@ public:
     void fitView(int v, Rect viewport);
     void zoomAt(float factor, Vec2 screen);
     Hit hitTest(Vec2 screen);
-    bool pinAt(Vec2 screen, int& part, int& pin, int excludePart, int excludePin);
+    // magnetPx > 0: if no pin is right under the pointer, take the nearest one within that many pixels
+    bool pinAt(Vec2 screen, int& part, int& pin, int excludePart, int excludePin, float magnetPx = 0);
+    void startRoute(int partId, int pin);
+    void updateRoute();
+    void routeClick();
+    void finishRoute(bool onPin);
+    void cancelRoute();
+    void setWireColorKey(int digit);
     void startDrag();
     void finishPointer();
     void drawPrims(const PartInst& p, int v, const Camera& c, bool forIcon = false);

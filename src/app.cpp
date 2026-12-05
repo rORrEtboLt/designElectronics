@@ -525,8 +525,10 @@ void App::showShortcuts() {
                "+ / − / 0 — zoom in / out / fit;  wheel or pinch to zoom",
                "Space + drag, middle or right drag — pan",
                "",
-               "Drag from a pin or breadboard hole to draw a wire.",
-               "Drag a wire to bend it; double-click a bend point to remove it.",
+               "Click a pin or hole to start a wire, click to add corners, click another pin to connect (Esc cancels, Backspace undoes a corner).",
+               "Or drag from a pin or breadboard hole to draw a wire.",
+               "Drag a straight run of a wire to slide it; drag a slanted one to bend it; double-click a bend point to remove it.",
+               "0–9 with wires selected — breadboard wire colour (0 black, 1 brown, 2 red … 9 white)",
                "Click a dashed ratsnest line to turn it into a wire or trace.",
                "Touch: one finger pans empty space, two fingers pinch-zoom, long-press for the context menu."},
               {});
@@ -805,6 +807,7 @@ void App::toggleSim() {
 
 void App::setView(int v) {
     if (v == view) return;
+    if (drag == DRAG_ROUTE) cancelRoute();
     view = v;
     ui.clearFocus();
     ui.closeMenus();
@@ -813,6 +816,21 @@ void App::setView(int v) {
 void App::handleShortcuts() {
     bool c = in.cmd(), sh = in.shift();
     for (auto k : in.keys) {
+        if (drag == DRAG_ROUTE) {  // keys while a wire is being routed
+            if (c) cancelRoute();  // undo, save, … act on the design without the half-drawn wire
+            else if (k == SDLK_ESCAPE) { cancelRoute(); continue; }
+            else if (k == SDLK_BACKSPACE || k == SDLK_DELETE) {
+                if (routePts.size() > 1) { routePts.pop_back(); updateRoute(); }
+                else cancelRoute();
+                continue;
+            } else if (k == SDLK_RETURN || k == SDLK_KP_ENTER) { finishRoute(wireTargetPart >= 0); continue; }
+            else if (k >= SDLK_0 && k <= SDLK_9) { if (view == BB) setWireColorKey((int)(k - SDLK_0)); continue; }
+            else if (k == SDLK_R || k == SDLK_F || k == SDLK_T || k == SDLK_LEFT || k == SDLK_RIGHT || k == SDLK_UP || k == SDLK_DOWN) continue;
+        }
+        if (!c && view == BB && k >= SDLK_0 && k <= SDLK_9 && !selWires.empty() && selParts.empty() && selNotes.empty()) {
+            setWireColorKey((int)(k - SDLK_0));  // 0 black, 1 brown, 2 red … 9 white
+            continue;
+        }
         if (c) {
             switch (k) {
                 case SDLK_Z: sh ? redo() : undo(); break;

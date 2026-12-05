@@ -634,7 +634,7 @@ void App::drawInspector(Rect r) {
         }
         heading("TIPS");
         const char* tips = view == BB
-            ? "Drag parts onto the breadboard — their legs snap into the holes, and holes in use turn green. Drag from any hole or pin to draw a wire."
+            ? "Drag parts onto the breadboard — their legs snap into the holes, and holes in use turn green. Click any hole or pin to start a wire, then click where it should go."
             : view == SCH
             ? "Connections you made on the breadboard appear here as dashed ratsnest lines. Click one to turn it into a wire, or drag from pin to pin."
             : "Arrange the footprints on the board, then press Autoroute (or click ratsnest lines to make traces). Run DRC before exporting Gerbers.";

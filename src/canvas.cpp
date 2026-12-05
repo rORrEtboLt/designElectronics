@@ -64,16 +64,18 @@ static float pinRadius(const PartInst& p, int pin, int v) {
     return 35;
 }
 
-bool App::pinAt(Vec2 s, int& part, int& pin, int exPart, int exPin) {
+bool App::pinAt(Vec2 s, int& part, int& pin, int exPart, int exPin, float magnetPx) {
     Vec2 w = toWorld(s);
     float minPx = (in.touch ? 14.f : 7.f) * ui.s;
-    float best = 1e30f;
+    float magnet = magnetPx * ui.s / cam[view].zoom;
+    float best = 1e30f, bestNear = 1e30f;
+    int nearPart = -1, nearPin = -1;
     part = pin = -1;
     for (int i = (int)doc.parts.size() - 1; i >= 0; i--) {
         const PartInst& p = doc.parts[(size_t)i];
         if (!partShown(p, view)) continue;
         Rect b = p.worldBounds(view);
-        float pad = 80 + minPx / cam[view].zoom;
+        float pad = 80 + std::max(minPx / cam[view].zoom, magnet);
         if (!Rect(b.x - pad, b.y - pad, b.w + 2 * pad, b.h + 2 * pad).contains(w)) continue;
         for (size_t k = 0; k < p.def->pins.size(); k++) {
             if (p.id == exPart && (int)k == exPin) continue;
@@ -82,9 +84,192 @@ bool App::pinAt(Vec2 s, int& part, int& pin, int exPart, int exPin) {
             // Parts in front win over breadboard holes underneath.
             float score = d + (p.def->isBreadboard ? 1000.f : 0.f);
             if (d <= r && score < best) { best = score; part = p.id; pin = (int)k; }
+            if (d <= magnet && d < bestNear) { bestNear = d; nearPart = p.id; nearPin = (int)k; }
         }
     }
+    // Nothing right under the pointer: the wire end jumps to the nearest pin close by.
+    if (part < 0 && nearPart >= 0) { part = nearPart; pin = nearPin; }
     return part >= 0;
+}
+
+// ---------------------------------------------------------------------------
+// Wiring helpers: right-angle runs, wire colours
+// ---------------------------------------------------------------------------
+
+namespace {
+
+constexpr uint32_t kDefaultWire = rgba(65, 140, 225);
+
+// Drops repeated points and corners that don't turn (keeps both ends).
+void simplifyWire(std::vector<Vec2>& pts) {
+    std::vector<Vec2> out;
+    for (size_t i = 0; i < pts.size(); i++) {
+        if (!out.empty() && dist(out.back(), pts[i]) < 0.5f && i + 1 < pts.size()) continue;
+        if (!out.empty() && dist(out.back(), pts[i]) < 0.5f) { out.back() = pts[i]; continue; }
+        out.push_back(pts[i]);
+    }
+    for (size_t i = 1; i + 1 < out.size();) {
+        Vec2 a = out[i - 1], b = out[i], c = out[i + 1];
+        float cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x);
+        float dot = (b.x - a.x) * (c.x - b.x) + (b.y - a.y) * (c.y - b.y);
+        if (std::fabs(cross) < 0.5f && dot >= 0) out.erase(out.begin() + (long)i);
+        else i++;
+    }
+    if (out.size() < 2 && !pts.empty()) out = {pts.front(), pts.back()};
+    pts = out;
+}
+
+bool pinNameIs(const std::string& name, std::initializer_list<const char*> names) {
+    std::string n;
+    for (char ch : name) if (ch != ' ' && ch != '_' && ch != '-') n += (char)std::toupper((unsigned char)ch);
+    for (const char* x : names) if (n == x) return true;
+    return false;
+}
+
+// Breadboard colour a new wire gets from what it connects: black for ground, red for supply.
+uint32_t autoWireColor(const Document& doc, const Wire& w) {
+    bool gnd = false, pwr = false;
+    for (auto& e : w.ends) {
+        const PartInst* p = e.attached() ? doc.part(e.part) : nullptr;
+        if (!p || e.pin >= (int)p->def->pins.size()) continue;
+        const std::string& nm = p->def->pins[(size_t)e.pin].name;
+        if (pinNameIs(nm, {"GND", "VSS", "0V", "AGND", "DGND", "V-", "-", "GROUND"})) gnd = true;
+        else if (pinNameIs(nm, {"VCC", "VDD", "5V", "3V3", "3.3V", "VIN", "V+", "+", "VBAT", "VBUS", "+5V", "+3V3", "+3.3V", "VS", "+VS"})) pwr = true;
+        else if (p->def->netProp.size() && p->prop(p->def->netProp) == "GND") gnd = true;
+    }
+    if (gnd) return rgba(40, 40, 40);
+    if (pwr) return rgba(215, 40, 40);
+    return kDefaultWire;
+}
+
+// Resistor colour code, as on most wiring tools: 0 black … 9 white.
+uint32_t digitColor(int d, const char** name) {
+    static const struct { uint32_t c; const char* n; } k[10] = {
+        {rgba(40, 40, 40), "black"},   {rgba(135, 80, 35), "brown"},  {rgba(215, 40, 40), "red"},
+        {rgba(240, 135, 30), "orange"}, {rgba(240, 205, 40), "yellow"}, {rgba(50, 170, 70), "green"},
+        {rgba(65, 140, 225), "blue"},   {rgba(140, 80, 200), "violet"}, {rgba(140, 140, 140), "gray"},
+        {rgba(240, 240, 240), "white"}};
+    if (name) *name = k[d].n;
+    return k[d].c;
+}
+
+}  // namespace
+
+void App::startRoute(int partId, int pin) {
+    const PartInst* p = doc.part(partId);
+    if (!p || readOnly) return;
+    beginEdit();
+    Wire wr;
+    wr.id = doc.newId();
+    wr.view = view;
+    Vec2 start = p->pinPos(pin, view);
+    wr.pts = {start, start};
+    wr.ends[0] = {partId, pin};
+    wr.layer = activeLayer;
+    wr.width = doc.rules.traceWidth;
+    wr.color = view == BB ? autoWireColor(doc, wr) : kDefaultWire;
+    doc.wires.push_back(wr);
+    routePts = {start};
+    routeColorSet = false;
+    routeFirstHoriz = true;
+    dragWire = wr.id;
+    dragWireEnd = 1;
+    wireTargetPart = wireTargetPin = -1;
+    selParts.clear(); selNotes.clear();
+    selWires = {wr.id};
+    drag = DRAG_ROUTE;
+    changed();
+}
+
+// The wire in progress: the corners placed so far, then a right-angle run to the pointer (or the pin it snaps to).
+void App::updateRoute() {
+    Wire* wr = doc.wire(dragWire);
+    if (!wr || routePts.empty()) { drag = DRAG_NONE; return; }
+    Vec2 w = toWorld(in.mouse);
+    Vec2 target = snapToGrid ? snapv(w, gridSize(view) / 2) : w;
+    const WireEnd& first = wr->ends[0];
+    if (pinAt(in.mouse, wireTargetPart, wireTargetPin, first.part, first.pin, 18.f))
+        target = doc.part(wireTargetPart)->pinPos(wireTargetPin, view);
+    Vec2 a = routePts.back();
+    // The run leaves the last corner along its longer side, unless that would double back on the previous run.
+    bool horiz = std::fabs(target.x - a.x) >= std::fabs(target.y - a.y);
+    if (routePts.size() >= 2) {
+        Vec2 prev = routePts[routePts.size() - 2];
+        bool prevHoriz = std::fabs(a.y - prev.y) < 0.5f;
+        bool prevVert = std::fabs(a.x - prev.x) < 0.5f;
+        if (prevHoriz && !prevVert) horiz = false;
+        else if (prevVert && !prevHoriz) horiz = true;
+    }
+    routeFirstHoriz = horiz;
+    wr->pts = routePts;
+    if (std::fabs(target.x - a.x) > 0.5f && std::fabs(target.y - a.y) > 0.5f)
+        wr->pts.push_back(horiz ? Vec2(target.x, a.y) : Vec2(a.x, target.y));
+    wr->pts.push_back(target);
+    if (!routeColorSet && view == BB) {
+        // preview the colour it will get if it ends on the pin under the pointer
+        Wire probe = *wr;
+        if (wireTargetPart >= 0) probe.ends[1] = {wireTargetPart, wireTargetPin};
+        wr->color = autoWireColor(doc, probe);
+    }
+    changed();
+}
+
+// A click while routing: on a pin it finishes the wire, elsewhere it places a corner.
+void App::routeClick() {
+    Wire* wr = doc.wire(dragWire);
+    if (!wr) { drag = DRAG_NONE; return; }
+    updateRoute();
+    if (wireTargetPart >= 0) { finishRoute(true); return; }
+    // keep the corner of the run to the click and the click point itself
+    std::vector<Vec2> pts = wr->pts;
+    if (pts.size() > routePts.size()) routePts.assign(pts.begin(), pts.end());
+    if (in.doubleClick) finishRoute(false);  // double-click on empty canvas: leave the end free here
+}
+
+void App::finishRoute(bool onPin) {
+    Wire* wr = doc.wire(dragWire);
+    if (!wr) { drag = DRAG_NONE; return; }
+    if (onPin && wireTargetPart >= 0) wr->ends[1] = {wireTargetPart, wireTargetPin};
+    simplifyWire(wr->pts);
+    float l = 0;
+    for (size_t i = 0; i + 1 < wr->pts.size(); i++) l += dist(wr->pts[i], wr->pts[i + 1]);
+    bool corners = routePts.size() > 1;  // the user laid out the path: keep it
+    int id = wr->id;
+    if (l < 5) {
+        doc.removeWire(id);
+        selWires.clear();
+    } else {
+        if (view == BB && !routeColorSet) wr->color = autoWireColor(doc, *wr);
+        doc.syncWireEnds();
+        if (!corners && autoTidy && wr->ends[0].attached() && wr->ends[1].attached()) tidyWire(doc, id);
+    }
+    drag = DRAG_NONE;
+    routePts.clear();
+    dragWire = dragWireEnd = -1;
+    wireTargetPart = wireTargetPin = -1;
+    changed();
+    endEdit();
+}
+
+void App::cancelRoute() {
+    if (dragWire >= 0) doc.removeWire(dragWire);
+    selWires.clear();
+    drag = DRAG_NONE;
+    routePts.clear();
+    dragWire = dragWireEnd = -1;
+    wireTargetPart = wireTargetPin = -1;
+    changed();
+    endEdit();
+}
+
+void App::setWireColorKey(int digit) {
+    const char* name = "";
+    uint32_t col = digitColor(digit, &name);
+    if (drag != DRAG_ROUTE) checkpoint();  // a wire being routed is undone as a whole
+    for (int id : selWires) if (Wire* w = doc.wire(id)) w->color = col;
+    if (drag == DRAG_ROUTE) routeColorSet = true;
+    changed();
+    ui.toast(std::string("Wire colour: ") + name, 1.2f);
 }
 
 Hit App::hitTest(Vec2 s) {
@@ -212,6 +397,29 @@ void App::startDrag() {
             Wire* wr = doc.wire(pressHit.wire);
             if (!wr) { drag = DRAG_NONE; return; }
             beginEdit();
+            {
+                // A straight horizontal or vertical run slides sideways, keeping its right angles;
+                // a run that ends on a pin gets a short new leg so the pin stays put.
+                size_t k = (size_t)pressHit.index;
+                Vec2 a = wr->pts[k], b = wr->pts[k + 1];
+                bool horiz = std::fabs(a.y - b.y) < 0.5f && std::fabs(a.x - b.x) > 0.5f;
+                bool vert = std::fabs(a.x - b.x) < 0.5f && std::fabs(a.y - b.y) > 0.5f;
+                if ((horiz || vert) && wr->pts.size() >= 2) {
+                    if (k + 2 == wr->pts.size()) wr->pts.push_back(wr->pts.back());
+                    if (k == 0) { wr->pts.insert(wr->pts.begin(), wr->pts.front()); k++; }
+                    dragWire = wr->id;
+                    dragBend = (int)k;
+                    segStartA = wr->pts[k];
+                    segStartB = wr->pts[k + 1];
+                    segHorizontal = horiz;
+                    wr->tidy = false;
+                    selWires = {wr->id};
+                    selParts.clear(); selNotes.clear();
+                    drag = DRAG_WIRE_SEG;
+                    changed();
+                    break;
+                }
+            }
             Vec2 at = closestOnSeg(pressWorld, wr->pts[(size_t)pressHit.index], wr->pts[(size_t)pressHit.index + 1]);
             wr->pts.insert(wr->pts.begin() + pressHit.index + 1, at);
             dragWire = wr->id;
@@ -293,6 +501,10 @@ void App::finishPointer() {
                 selWires.clear(); selNotes.clear();
                 break;
             }
+            if (h.kind == Hit::PIN && !add && !in.doubleClick) {
+                startRoute(h.part, h.pin);  // click a pin, then click corners, then click the other pin
+                return;
+            }
             if (h.kind == Hit::PART || h.kind == Hit::PIN) {
                 if (add) { if (!selParts.erase(h.part)) selParts.insert(h.part); }
                 else { selParts = {h.part}; selWires.clear(); selNotes.clear(); }
@@ -356,6 +568,11 @@ void App::finishPointer() {
             changed();
             endEdit();
             break;
+        case DRAG_WIRE_SEG:
+            if (Wire* wr = doc.wire(dragWire)) simplifyWire(wr->pts);
+            changed();
+            endEdit();
+            break;
         case DRAG_MOVE: {
             std::set<int> moved, rigid;
             for (auto& kv : moveStart) moved.insert(kv.first);
@@ -397,6 +614,7 @@ void App::canvasInput() {
 
     // pinch / two-finger gestures
     if (in.pinching || in.pinchScale != 1.f) {
+        if (in.pinching && drag == DRAG_ROUTE) cancelRoute();
         if (in.pinching && drag != DRAG_NONE && drag != DRAG_PAN) {
             if (editOpen) endEdit();
             drag = DRAG_NONE;
@@ -418,6 +636,31 @@ void App::canvasInput() {
 
     hover = Hit();
     if (drag == DRAG_NONE && overCanvas && !in.touch && !ui.blocking()) hover = hitTest(m);
+
+    // click-to-route: the wire follows the pointer until a pin is clicked
+    if (drag == DRAG_ROUTE) {
+        Wire* wr = doc.wire(dragWire);
+        if (!wr || wr->view != view || readOnly) { cancelRoute(); return; }
+        if (overCanvas && !ui.blocking()) updateRoute();
+        if (in.rightPressed && overCanvas) { cancelRoute(); return; }
+        if (in.pressed && overCanvas && !ui.blocking() && !ui.editingText() && !in.pinching) {
+            // clicking the starting pin again drops the wire
+            const PartInst* p0 = doc.part(wr->ends[0].part);
+            float r0 = p0 ? std::max(pinRadius(*p0, wr->ends[0].pin, view), 7.f * s / c.zoom) : 0;
+            if (routePts.size() == 1 && dist(toWorld(m), routePts.front()) <= r0) { cancelRoute(); return; }
+            routeClick();
+        }
+        if (drag == DRAG_ROUTE && overCanvas) {
+            // auto-scroll near the canvas edge
+            float edge = 24 * s, sp = 10 * s;
+            Vec2 auto_;
+            if (m.x < rCanvas.x + edge) auto_.x = sp; else if (m.x > rCanvas.r() - edge) auto_.x = -sp;
+            if (m.y < rCanvas.y + edge) auto_.y = sp; else if (m.y > rCanvas.b() - edge) auto_.y = -sp;
+            c.pan += auto_;
+        }
+        lastMouse = m;
+        return;
+    }
 
     // right-click context menu
     if (in.rightPressed && overCanvas && !ui.blocking() && drag == DRAG_NONE && !readOnly) {
@@ -497,7 +740,7 @@ void App::canvasInput() {
                 if (!wr) break;
                 const WireEnd& other = wr->ends[1 - dragWireEnd];
                 Vec2 target = snapToGrid ? snapv(w, view == BB ? 100.f : gridSize(view) / 2) : w;
-                if (pinAt(m, wireTargetPart, wireTargetPin, other.part, other.pin)) {
+                if (pinAt(m, wireTargetPart, wireTargetPin, other.part, other.pin, 12.f)) {
                     target = doc.part(wireTargetPart)->pinPos(wireTargetPin, view);
                 }
                 if (dragWireEnd == 0) wr->pts.front() = target; else wr->pts.back() = target;
@@ -508,6 +751,20 @@ void App::canvasInput() {
                 Wire* wr = doc.wire(dragWire);
                 if (wr && dragBend >= 0 && dragBend < (int)wr->pts.size())
                     wr->pts[(size_t)dragBend] = snapToGrid ? snapv(w, gridSize(view) / 2) : w;
+                changed();
+                break;
+            }
+            case DRAG_WIRE_SEG: {
+                Wire* wr = doc.wire(dragWire);
+                if (!wr || dragBend < 0 || dragBend + 1 >= (int)wr->pts.size()) break;
+                Vec2 d = w - pressWorld;
+                if (snapToGrid) {
+                    float gs = gridSize(view) / 2;
+                    d = snapv(segStartA + d, gs) - segStartA;
+                }
+                Vec2 off = segHorizontal ? Vec2(0, d.y) : Vec2(d.x, 0);
+                wr->pts[(size_t)dragBend] = segStartA + off;
+                wr->pts[(size_t)dragBend + 1] = segStartB + off;
                 changed();
                 break;
             }
@@ -800,14 +1057,15 @@ void App::drawCanvas(int v, const Camera& c, Rect vp, bool exporting) {
         bool sel = selVisible && selWires.count(w.id);
         bool hov = selVisible && (hover.wire == w.id);
         if (v == BB) {
-            if (sel) g.polyline(pts, (30 + 26) * z + 4 * s, withAlpha(kSel, 110));
-            else if (hov) g.polyline(pts, (30 + 16) * z + 2 * s, withAlpha(kSel, 60));
-            g.polyline(pts, std::max(1.5f, 30 * z), darker(w.color, 0.62f));
-            g.polyline(pts, std::max(1.0f, 21 * z), w.color);
-            if (21 * z > 4) {
+            // slim jumpers so busy breadboards stay readable
+            if (sel) g.polyline(pts, (22 + 22) * z + 4 * s, withAlpha(kSel, 110));
+            else if (hov) g.polyline(pts, (22 + 14) * z + 2 * s, withAlpha(kSel, 60));
+            g.polyline(pts, std::max(1.5f, 22 * z), darker(w.color, 0.62f));
+            g.polyline(pts, std::max(1.0f, 15 * z), w.color);
+            if (15 * z > 4) {
                 std::vector<Vec2> hl;
-                for (auto& p : pts) hl.push_back(p - Vec2(0, 5 * z));
-                g.polyline(hl, 5 * z, withAlpha(mixColor(w.color, rgba(255, 255, 255), 0.45f), 120));
+                for (auto& p : pts) hl.push_back(p - Vec2(0, 3.5f * z));
+                g.polyline(hl, 3.5f * z, withAlpha(mixColor(w.color, rgba(255, 255, 255), 0.45f), 120));
             }
         } else if (v == SCH) {
             if (sel || hov) g.polyline(pts, 10 * z + (sel ? 6 : 3) * s, withAlpha(kSel, sel ? 120 : 60));
@@ -831,7 +1089,7 @@ void App::drawCanvas(int v, const Camera& c, Rect vp, bool exporting) {
                         if (dist(o.pts.front(), wp) < 3 || dist(o.pts.back(), wp) < 3) { connected = true; break; }
                     }
                 }
-                float r = (v == BB ? 13 : 9) * z;
+                float r = (v == BB ? 11 : 9) * z;
                 if (r < 2.5f * s) r = 2.5f * s;
                 if (v == BB || sel || !connected) g.fillCircle(p, r, connected ? rgba(60, 180, 70) : rgba(225, 50, 50));
             }
@@ -1008,19 +1266,22 @@ void App::drawCanvas(int v, const Camera& c, Rect vp, bool exporting) {
             g.strokeCircle(ctr, r, 2 * s, kSel);
         };
         if (hover.kind == Hit::PIN) ring(hover.part, hover.pin);
-        if ((drag == DRAG_WIRE_NEW || drag == DRAG_WIRE_END) && wireTargetPart >= 0) ring(wireTargetPart, wireTargetPin);
+        bool wiring = drag == DRAG_WIRE_NEW || drag == DRAG_WIRE_END || drag == DRAG_ROUTE;
+        if (wiring && wireTargetPart >= 0) ring(wireTargetPart, wireTargetPin);
         if (drag == DRAG_RUBBER) {
             Rect r = Rect::fromPoints(S(rubberA), S(rubberB));
             g.fillRect(r, withAlpha(kSel, 30));
             g.strokeRect(r, std::max(1.f, s), kSel);
         }
         // pin tooltip
-        if (hover.kind == Hit::PIN && !in.touch) {
-            const PartInst* p = doc.part(hover.part);
-            if (p) {
-                std::string tip = p->label + " · " + p->def->pins[(size_t)hover.pin].name;
+        int tipPart = hover.kind == Hit::PIN ? hover.part : wiring ? wireTargetPart : -1;
+        int tipPin = hover.kind == Hit::PIN ? hover.pin : wireTargetPin;
+        if (tipPart >= 0 && !in.touch) {
+            const PartInst* p = doc.part(tipPart);
+            if (p && tipPin >= 0 && tipPin < (int)p->def->pins.size()) {
+                std::string tip = p->label + " · " + p->def->pins[(size_t)tipPin].name;
                 if (simOn) {
-                    int net = conn.netOf(p->id, hover.pin);
+                    int net = conn.netOf(p->id, tipPin);
                     if (net >= 0 && net < (int)sim.netVoltage.size()) {
                         char b[48];
                         snprintf(b, sizeof b, "  %.2f V", sim.netVoltage[(size_t)net]);
@@ -1034,6 +1295,17 @@ void App::drawCanvas(int v, const Camera& c, Rect vp, bool exporting) {
                 g.fillRoundRect(r, 5 * s, rgba(40, 40, 46, 235));
                 g.text({r.x + 8 * s, r.center().y}, tip, px, rgba(255, 255, 255), 0);
             }
+        }
+        // what the next click does while a wire is being routed
+        if (drag == DRAG_ROUTE) {
+            std::string hint = in.touch ? "Tap to add a corner  ·  tap a pin to connect  ·  tap the first pin to cancel"
+                                        : "Click to add a corner  ·  click a pin to connect  ·  Backspace undoes a corner  ·  Esc cancels";
+            if (v == BB) hint += in.touch ? "" : "  ·  0–9 colour";
+            float px = 12.5f * s;
+            float tw = g.textWidth(hint, px) + 24 * s;
+            Rect r(vp.center().x - tw / 2, vp.b() - 44 * s, tw, 28 * s);
+            g.fillRoundRect(r, 14 * s, rgba(40, 40, 46, 225));
+            g.text(r.center(), hint, px, rgba(255, 255, 255), 1);
         }
     }
     g.setClip(nullptr);
