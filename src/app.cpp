@@ -15,8 +15,7 @@
 
 static void newProjectContents(Document& d) {
     d.clear();
-    // A new project is one HUST EIC lesson breadboard: nothing soldered on it yet.
-    d.addPart("breadboard", {{"size", "HUST EIC Lesson"}}, {0, 0});
+    d.addPart("breadboard", {{"size", "half+"}}, {0, 0});
     d.addPart("pcb_board", {}, {0, 0});
 }
 
@@ -55,6 +54,7 @@ bool App::init(int argc, char** argv) {
     SDL_SetRenderVSync(ren, 1);
     SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
     g.init(ren);
+    imageCache.setRenderer(ren);  // picture annotations rasterize/cache here
     ui.g = &g;
     ui.in = &in;
     ui.window = win;
@@ -76,23 +76,24 @@ bool App::init(int argc, char** argv) {
     bool loaded = false;
     if (!openPath.empty()) loaded = loadFile(openPath);
     if (!loaded && !readOnly && !scratchSession) {
-        // Nothing is created yet: the first screen asks whether to open or start
-        // a project, and keeps the autosave for an explicit "restore".
         bool ok = false;
-        std::string autosave = readTextFile(autosavePath(), &ok);
-        if (ok && !autosave.empty()) {
-            Json j = Json::parse(autosave);
-            // A clean autosave (already saved) is not worth offering again.
-            autosaveAvailable = j["autosaveDirty"].boolean() || j["autosaveOf"].str().empty();
+        std::string text = readTextFile(autosavePath(), &ok);
+        if (ok) {
+            Json j = Json::parse(text);
+            std::string err;
+            if (doc.fromJson(j, &err)) {
+                filePath = j["autosaveOf"].str();
+                savedRevision = j["autosaveDirty"].boolean() ? -1 : doc.revision;
+                loaded = true;
+                for (auto& lj : j["library"].items())
+                    if (isCustomType(lj["type"].str())) customEntries.push_back({lj["type"].str(), lj["title"].str(), "Custom", {}});
+            }
         }
-        startScreen = true;
-        doc.clear();
     }
-    if (!loaded && (readOnly || scratchSession)) {
-        // screenshots and the viewer still start on the default design
+    if (!loaded) {
         newProjectContents(doc);
+        savedRevision = doc.revision;
     }
-    savedRevision = doc.revision;
     autosaveRevision = doc.revision;
     // A design is on screen: MCP clients the user starts (or already started) can
     // attach to it from here on (see live.h).
@@ -104,6 +105,8 @@ void App::shutdown() {
     stopAgentBridge();
     autosave(true);
     g.shutdown();
+    imageCache.clear();  // its textures belong to the renderer we are about to destroy
+    imageCache.setRenderer(nullptr);
     if (ren) SDL_DestroyRenderer(ren);
     if (win) SDL_DestroyWindow(win);
 }
@@ -222,6 +225,8 @@ static void restoreSnapshot(Document& doc, const std::string& s) {
     int rev = doc.revision;
     std::string title = doc.title;
     std::string err;
+    // Snapshots carry no picture bytes (Document::toJson leaves them out): the store
+    // is content addressed and immutable, so deserialize() keeps what is in memory.
     doc.deserialize(s, &err);
     doc.revision = rev + 1;
 }
@@ -282,86 +287,20 @@ void App::newDoc() {
     });
 }
 
-// ---------------------------------------------------------------------------
-// First screen: open an existing project or start a new one
-// ---------------------------------------------------------------------------
-
-bool App::restoreAutosave() {
-    bool ok = false;
-    std::string text = readTextFile(autosavePath(), &ok);
-    if (!ok || text.empty()) return false;
-    Json j = Json::parse(text);
-    std::string err;
-    if (!doc.fromJson(j, &err)) { ui.dialog(std::string("Could not open file"), {err}, {}); return false; }
-    filePath = j["autosaveOf"].str();
-    savedRevision = j["autosaveDirty"].boolean() ? -1 : doc.revision;
-    autosaveRevision = doc.revision;
-    customEntries.clear();
-    for (auto& lj : j["library"].items())
-        if (isCustomType(lj["type"].str())) customEntries.push_back({lj["type"].str(), lj["title"].str(), "Custom", {}});
-    undoStack.clear();
-    redoStack.clear();
-    selParts.clear(); selWires.clear(); selNotes.clear(); selAnnos.clear();
-    for (auto& c : cam) c.valid = false;
-    simOn = false;
-    drcIssues.clear();
-    startScreen = false;
-    return true;
-}
-
-void App::startScreenNew() {
-    newProjectContents(doc);
-    filePath.clear();
-    savedRevision = doc.revision;
-    autosaveRevision = doc.revision;
-    undoStack.clear();
-    redoStack.clear();
-    selParts.clear(); selWires.clear(); selNotes.clear(); selAnnos.clear();
-    for (auto& c : cam) c.valid = false;
-    simOn = false;
-    drcIssues.clear();
-    startScreen = false;
-}
-
-void App::drawStartScreen() {
-    float s = ui.s;
-    auto& th = ui.th;
-    Rect full(0, 0, (float)winW, (float)winH);
-    g.fillRect(full, th.bg);
-
-    float cw = std::min(540 * s, full.w - 40 * s);
-    float ch = std::min(322 * s, full.h - 40 * s);
-    Rect card(full.center().x - cw / 2, full.center().y - ch / 2, cw, ch);
-    g.fillRoundRect(Rect(card.x + 2 * s, card.y + 4 * s, card.w, card.h), 18 * s, rgba(0, 0, 0, 26));
-    g.fillRoundRect(card, 18 * s, th.panel);
-    g.strokeRoundRect(card, 18 * s, std::max(1.f, s), th.border);
-
-    float pad = 30 * s;
-    g.text({card.center().x, card.y + 46 * s}, "designElectronics", 30 * s, th.text, 1);
-    g.text({card.center().x, card.y + 76 * s}, std::string("Breadboard") + "  ·  " + std::string("Schematic") + "  ·  " + std::string("PCB"),
-           11.5f * s, th.textDim, 1);
-    float ty = card.y + 104 * s;
-    ty += ui.wrappedText(Rect(card.x + pad, ty, card.w - 2 * pad, 0), std::string("Design circuits on a breadboard, draw the schematic, lay out the PCB."), th.textDim, 13.5f * s) + 18 * s;
-
-    Rect open(card.x + pad, ty, card.w - 2 * pad, 46 * s);
-    if (ui.button("w-open", open, std::string("Open project"), BTN_PRIMARY)) startScreenOpen();
-    Rect nw(card.x + pad, open.b() + 10 * s, card.w - 2 * pad, 46 * s);
-    if (ui.button("w-new", nw, std::string("New project"), BTN_NORMAL)) startScreenNew();
-    if (autosaveAvailable) {
-        Rect rr(card.x + pad, nw.b() + 10 * s, card.w - 2 * pad, 30 * s);
-        if (ui.button("w-restore", rr, std::string("Restore unsaved work"), BTN_FLAT)) {
-            if (!restoreAutosave()) ui.toast(std::string("The unsaved project could not be restored."));
-        }
-    }
-    float hintY = card.b() - 22 * s;
-    if (hintY > nw.b() + 14 * s) g.text({card.center().x, hintY}, std::string("A project is a single .dez file. Nothing is uploaded."), 11.5f * s, th.textDim, 1);
-}
-
 static bool endsWith(const std::string& s, const std::string& suf) {
     if (s.size() < suf.size()) return false;
     std::string a = s.substr(s.size() - suf.size());
     for (auto& c : a) c = (char)std::tolower((unsigned char)c);
     return a == suf;
+}
+
+// A dropped or picked file is treated as a picture when its name says so; the bytes
+// themselves are sniffed by imageImport, never trusted from the name.
+static bool isImagePath(const std::string& p) {
+    static const char* exts[] = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".svg", ".psd", ".tga", ".targa"};
+    for (const char* e : exts)
+        if (endsWith(p, e)) return true;
+    return false;
 }
 
 bool App::loadFile(const std::string& path) {
@@ -399,13 +338,15 @@ bool App::loadFile(const std::string& path) {
     }
     std::string err;
     std::vector<std::string> before;
-    if (!doc.fromJson(j, &err)) { ui.dialog("Could not open file", {err}, {}); return false; }
+    if (!doc.fromJson(j, &err)) { ui.dialog(std::string("Could not open file"), {err}, {}); return false; }
+    // fromJson keeps the pictures already in memory (undo snapshots carry no bytes);
+    // for a different design the previous ones are just dead weight.
+    doc.pruneImages();
     customEntries.clear();
     for (auto& lj : j["library"].items())
         if (isCustomType(lj["type"].str())) customEntries.push_back({lj["type"].str(), lj["title"].str(), "Custom", {}});
     filePath = path;
     savedRevision = doc.revision;
-    startScreen = false;  // an opened project replaces the first screen
     undoStack.clear();
     redoStack.clear();
     selParts.clear(); selWires.clear(); selNotes.clear(); selAnnos.clear();
@@ -476,17 +417,6 @@ static void SDLCALL dialogCallback(void* userdata, const char* const* filelist, 
         app->runOnMain([f, path]() { f(path); });
     }
     delete ctx;
-}
-
-// The welcome screen's "Open project": no discard prompt, nothing to lose yet.
-void App::startScreenOpen() {
-#ifdef __EMSCRIPTEN__
-    webPickFile(".dez,.dezpart,.json");
-    return;
-#endif
-    const SDL_DialogFileFilter f[] = {{std::string("designElectronics project").c_str(), "dez"}};
-    auto* ctx = new DialogCtx{this, [this](const std::string& p) { loadFile(p); }, nullptr};
-    SDL_ShowOpenFileDialog(dialogCallback, ctx, win, f, 1, documentsDir().c_str(), false);
 }
 
 static void showSave(App* app, const std::string& defName, const SDL_DialogFileFilter* filters, int n,
@@ -897,8 +827,16 @@ void App::copySelection(bool cut) {
     }
     for (auto& n : doc.notes) if (selNotes.count(n.id)) clip.notes.push_back(n);
     for (auto& a : doc.annos) if (selAnnos.count(a.id)) clip.annos.push_back(a);
+    // …and the pictures those annotations refer to, or a paste elsewhere would show empty
+    // frames. The store is content addressed, so copying a picture twice costs one entry.
+    for (auto& a : clip.annos)
+        if (!a.image.empty())
+            if (const ImageBlob* b = doc.image(a.image)) clip.images.emplace(a.image, *b);
     clip.nextId = doc.nextId;
-    SDL_SetClipboardText(clip.serialize(false).c_str());
+    // Pictures travel with the markup that refers to them. The clipboard asks for the
+    // bytes without the rest of the full form (no timestamp, no part library); on paste
+    // they are merged back into the content-addressed store.
+    SDL_SetClipboardText(clip.toJson(false, true).dump(-1).c_str());
     if (cut) deleteSelection();
     else ui.toast(pluralText("Copied {0} item", "Copied {0} items", (long long)(clip.parts.size() + clip.wires.size() + clip.notes.size() + clip.annos.size())));
 }
@@ -909,8 +847,22 @@ void App::paste() {
     SDL_free(t);
     Document clip;
     std::string err;
-    if (text.empty() || !clip.deserialize(text, &err)) { ui.toast("Nothing to paste"); return; }
+    if (text.empty() || !clip.deserialize(text, &err)) {
+        // Not our clipboard JSON: a copied picture (a screenshot, an image from a browser),
+        // then a copied path to a picture file. Our own JSON goes first, so copying markup
+        // in this app and pasting it never turns into a picture by accident.
+        if (pasteClipboardImage()) return;
+        if (text.find('\n') == std::string::npos && isImagePath(text) && SDL_GetPathInfo(text.c_str(), nullptr)) {
+            insertImageFile(text);
+            return;
+        }
+        ui.toast(std::string("Nothing to paste"));
+        return;
+    }
     checkpoint();
+    // The pictures the pasted markup refers to: the store is content addressed, so
+    // adding them is idempotent and undo/redo keeps them (see Document::fromJson).
+    for (auto& kv : clip.images) doc.images.emplace(kv.first, kv.second);
     std::map<int, int> idMap;
     selParts.clear(); selWires.clear(); selNotes.clear(); selAnnos.clear();
     Vec2 off(200, 200);
@@ -950,8 +902,7 @@ void App::paste() {
     for (auto& at : clip.annos) {
         Anno a = at;
         a.id = doc.newId();
-        a.a += off;
-        a.b += off;
+        annoTranslate(a, off);
         doc.annos.push_back(a);
         if (a.view == view) selAnnos.insert(a.id);
     }
@@ -1053,6 +1004,108 @@ void App::addAnno(AnnoKind kind) {
     selAnnos = {a.id};
     changed();
     if (compact) drawerInspector = true;
+}
+
+// ---------------------------------------------------------------------------
+// Pictures: insert, paste, drop (formats and limits live in image.h)
+// ---------------------------------------------------------------------------
+
+Anno* App::addImageAnno(const ImageBlob& blob) {
+    if (readOnly || blob.bytes.empty() || blob.w <= 0 || blob.h <= 0) return nullptr;
+    // The natural size in world units, then capped to about 60% of what is on screen:
+    // a screenshot or a phone photo lands as something that can be worked with.
+    constexpr float kWorldPerPx = 12.f;  // a 96 dpi picture at the app's scale
+    Vec2 size((float)blob.w * kWorldPerPx, (float)blob.h * kWorldPerPx);
+    const float z = std::max(cam[view].zoom, 1e-6f);
+    const float maxW = std::max(240.f, rCanvas.w * 0.6f / z), maxH = std::max(160.f, rCanvas.h * 0.6f / z);
+    const float k = std::min(1.f, std::min(maxW / size.x, maxH / size.y));
+    size = size * k;
+    Anno a;
+    a.id = doc.newId();
+    a.view = view;
+    a.kind = AnnoKind::Image;
+    a.image = doc.addImage(blob);  // content addressed: the same file placed twice is one copy
+    a.b = size;
+    a.a = toWorld(rCanvas.center()) - size / 2;
+    a.stroke = annoPalette()[0];
+    a.dashed = false;  // a picture is frameless by default; the border is opt-in
+    a.framed = false;
+    checkpoint();
+    doc.annos.push_back(a);
+    selParts.clear();
+    selWires.clear();
+    selNotes.clear();
+    selAnnos = {a.id};
+    changed();
+    if (compact) drawerInspector = true;
+    return doc.anno(a.id);
+}
+
+bool App::insertImageBytes(const std::string& bytes, const std::string& name) {
+    if (readOnly) return false;
+    ImageBlob blob;
+    std::string err, note;
+    if (!imageImport(bytes, name, &blob, &err, &note)) {
+        ui.toast(fillText("The picture could not be imported: {0}", {err}), 6);
+        return false;
+    }
+    if (!addImageAnno(blob)) return false;
+    if (!note.empty()) ui.toast(fillText("The picture was scaled down: {0}", {note}), 5);
+    return true;
+}
+
+bool App::insertImageFile(const std::string& path) {
+    size_t size = 0;
+    void* data = SDL_LoadFile(path.c_str(), &size);
+    if (!data) {
+        ui.toast(fillText("The file could not be read: {0}", {SDL_GetError()}), 6);
+        return false;
+    }
+    std::string bytes((const char*)data, size);
+    SDL_free(data);
+    return insertImageBytes(bytes, path);
+}
+
+void App::insertImageDialog() {
+#ifdef __EMSCRIPTEN__
+    webPickImage();
+    return;
+#endif
+    const SDL_DialogFileFilter f[] = {{std::string("Pictures").c_str(), "png;jpg;jpeg;gif;bmp;webp;svg;tga"}};
+    auto* ctx = new DialogCtx{this, [this](const std::string& p) { insertImageFile(p); }, nullptr};
+    SDL_ShowOpenFileDialog(dialogCallback, ctx, win, f, 1, documentsDir().c_str(), false);
+}
+
+// Ctrl+V with a picture on the system clipboard: the same import path the menu and a
+// dropped file use. Windows (and most desktops) hand bitmaps over as image/bmp.
+bool App::pasteClipboardImage() {
+    static const char* kMimes[] = {"image/png", "image/webp", "image/jpeg", "image/svg+xml", "image/bmp"};
+    for (const char* mime : kMimes) {
+        if (!SDL_HasClipboardData(mime)) continue;
+        size_t len = 0;
+        void* data = SDL_GetClipboardData(mime, &len);
+        if (!data) continue;
+        std::string bytes((const char*)data, len);
+        SDL_free(data);
+        if (bytes.empty()) continue;
+        return insertImageBytes(bytes, mime);
+    }
+    return false;
+}
+
+void App::setImageRotation(const std::set<int>& ids, float degrees) {
+    float deg = std::fmod(degrees, 360.f);
+    if (deg <= -180.f) deg += 360.f;
+    if (deg > 180.f) deg -= 360.f;
+    std::vector<Anno*> targets;
+    for (int id : ids) {
+        Anno* a = doc.anno(id);
+        if (a && a->kind == AnnoKind::Image && std::fabs(a->rotation - deg) > 0.001f) targets.push_back(a);
+    }
+    if (targets.empty()) return;
+    checkpoint();
+    for (Anno* a : targets) a->rotation = deg;
+    changed();
 }
 
 void App::setPartProp(int partId, const std::string& key, const std::string& value) {
@@ -1232,7 +1285,7 @@ void App::handleShortcuts() {
                     if (!endAttached) w->pts[i] += d;
                 }
                 for (int id : selNotes) if (auto* n = doc.note(id)) n->pos += d;
-                for (int id : selAnnos) if (auto* an = doc.anno(id)) { an->a += d; an->b += d; }
+                for (int id : selAnnos) if (auto* an = doc.anno(id)) annoTranslate(*an, d);
                 doc.syncWireEnds();
                 changed();
                 break;
@@ -1278,16 +1331,19 @@ SDL_AppResult App::event(const SDL_Event& e) {
             in.mouse = Vec2(e.button.x, e.button.y) * density;
             in.touch = e.button.which == SDL_TOUCH_MOUSEID;
             if (e.button.button == SDL_BUTTON_LEFT) {
+                ++in.pressSerial;
                 in.down = true;
                 in.pressed = true;
                 in.pressPos = in.mouse;
                 in.pressTime = SDL_GetTicks();
                 in.doubleClick = e.button.clicks >= 2;
             } else if (e.button.button == SDL_BUTTON_RIGHT) {
+                ++in.pressSerial;
                 in.rightPressed = true;
                 in.rightDown = true;
                 in.pressPos = in.mouse;
             } else if (e.button.button == SDL_BUTTON_MIDDLE) {
+                ++in.pressSerial;
                 in.middleDown = true;
                 in.middlePressed = true;
                 in.pressPos = in.mouse;
@@ -1360,7 +1416,7 @@ SDL_AppResult App::event(const SDL_Event& e) {
                 if (endsWith(path, ".dezpart") || endsWith(path, ".fzpz") || endsWith(path, ".fzp")) {
                     fritzingAsLook = false;  // dropped: ask what to do with it
                     loadFile(path);
-                }
+                } else if (isImagePath(path)) insertImageFile(path);  // a picture lands on the canvas
                 else confirmDiscard([this, path]() { loadFile(path); });
             });
             break;
@@ -1399,22 +1455,6 @@ SDL_AppResult App::iterate() {
     for (int v = 0; v < NUM_VIEWS; v++) if (!cam[v].valid) fitView(v, rCanvas);
 
     ui.begin();
-    if (startScreen && !embedMode) {
-        // Nothing else is drawn and no shortcut is handled: the first screen owns
-        // the frame until the user opens a project or starts a new one.
-        drawStartScreen();
-        ui.end();
-        g.flush();
-        if (!capturePath.empty()) {
-            SDL_Surface* shot = SDL_RenderReadPixels(ren, nullptr);
-            captureOk = shot && SDL_SavePNG(shot, capturePath.c_str());
-            if (shot) SDL_DestroySurface(shot);
-            capturePath.clear();
-        }
-        SDL_RenderPresent(ren);
-        in.endFrame();
-        return SDL_APP_CONTINUE;
-    }
     if (!ui.editingText() && !ui.blocking()) { if (readOnly) handleViewerKeys(); else handleShortcuts(); }
     canvasInput();
 
