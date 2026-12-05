@@ -8,6 +8,8 @@
 - **Live simulation.** 555s blink, LEDs glow and meters read volts. Arduino and ESP32 sketches run line by line.
 - **Free, offline, no account.** A design is one `.dez` file you can share anywhere. MIT licensed.
 
+Sponsored by [Treant Labs](https://treantlabs.com) · [Donate](https://razorpay.me/@treant)
+
 **[▶ Try it in your browser](https://rorretbolt.github.io/designElectronics/app/)** (works on phones) · [Documentation & screenshots](https://rorretbolt.github.io/designElectronics/)
 
 ## Download
@@ -150,6 +152,11 @@ Parts are the easiest way to contribute: add a generator in `src/partlib.cpp`
 `generators()` and `partLibrary()`. Run `--selftest` before sending a PR.
 See [CONTRIBUTING.md](CONTRIBUTING.md); contributors sign a short
 [CLA](CLA.md) on their first pull request.
+
+## Support
+
+designElectronics is free and sponsored by [Treant Labs](https://treantlabs.com).
+Donations go towards development: [donate via Razorpay](https://razorpay.me/@treant) (UPI, cards, netbanking).
 
 ## License
 

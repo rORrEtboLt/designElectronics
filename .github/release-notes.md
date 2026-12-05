@@ -33,3 +33,5 @@ These builds aren't code-signed yet, so your system will ask before opening them
 Start with **File ▸ Examples** (555 blinker, ESP32 blink, Raspberry Pi LED…) or the [quick start](https://rorretbolt.github.io/designElectronics/#quickstart).
 
 GitHub sync is available in the macOS and Linux builds; Windows builds have local version history only for now.
+
+designElectronics is sponsored by [Treant Labs](https://treantlabs.com). Like it? [Donate](https://razorpay.me/@treant).

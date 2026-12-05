@@ -13,6 +13,10 @@ constexpr const char* kFileFormat = "designElectronics";
 constexpr int kFileVersion = 1;
 constexpr const char* kFileExt = ".dez";
 constexpr const char* kAppVersion = "0.2.1";
+// Sponsor and donations (Help ▸ About, Help ▸ Donate…)
+constexpr const char* kSponsorName = "Treant Labs";
+constexpr const char* kSponsorUrl = "https://treantlabs.com";
+constexpr const char* kDonateUrl = "https://razorpay.me/@treant";
 
 struct PartInst {
     int id = 0;

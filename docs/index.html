@@ -163,6 +163,7 @@ footer .inner { max-width: 1120px; margin: 0 auto; padding: 22px 16px 40px; disp
   .brand-row .gh-label { display: none; }
 }
 @media (max-width: 560px) {
+  .brand-row .donate { display: none; }  /* still in the hero line and footer */
   .phones { grid-template-columns: 1fr 1fr; }
   .phones figure:last-child { display: none; }
   main { padding-top: 20px; }
@@ -175,6 +176,7 @@ footer .inner { max-width: 1120px; margin: 0 auto; padding: 22px 16px 40px; disp
     <div class="brand-row">
       <a class="brand" href="#overview"><img src="assets/logo.svg" alt="" width="32" height="32">designElectronics</a>
       <span class="spacer"></span>
+      <a class="btn donate" href="https://razorpay.me/@treant" target="_blank" rel="noopener">Donate</a>
       <button class="btn" id="theme" type="button">Dark</button>
       <a class="btn" href="https://github.com/rORrEtboLt/designElectronics">
         <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
@@ -211,7 +213,7 @@ footer .inner { max-width: 1120px; margin: 0 auto; padding: 22px 16px 40px; disp
         <a class="btn" href="#app">Try it in your browser</a>
         <a class="btn" href="https://github.com/rORrEtboLt/designElectronics">Source on GitHub</a>
       </div>
-      <p class="facts">MIT licensed. macOS, Windows and Linux downloads, or run it in a phone browser. Works offline, no account.</p>
+      <p class="facts">MIT licensed. macOS, Windows and Linux downloads, or run it in a phone browser. Works offline, no account. Sponsored by <a href="https://treantlabs.com" target="_blank" rel="noopener">Treant Labs</a> · <a href="https://razorpay.me/@treant" target="_blank" rel="noopener">Donate</a></p>
     </div>
     <img class="shot" src="assets/img/breadboard.webp" width="1600" height="1000" alt="A 555 timer blinker on a virtual breadboard with the simulator running; the red LED is lit">
   </div>
@@ -681,6 +683,7 @@ designElectronics --export-examples DIR   write the example designs as .dez file
   <details><summary>Will my Arduino / ESP32 / Pico code run in the simulator?</summary><p>Yes. Arduino sketches run in a built-in interpreter covering the core Arduino API (see <a href="#code">Code</a>), and you can upload the same sketch to a real board. SSD1306/SH1106 OLED drawing is shown on the OLED part; other library calls it can't model (WiFi, most I²C devices…) are skipped. Raspberry Pi Linux/Python programs aren't simulated yet.</p></details>
   <details><summary>How accurate is the simulator?</summary><p>It's a real transient circuit solver (modified nodal analysis, 1 ms steps) with behavioural models for chips. It's built for learning and sanity checks (LED currents, 555 timing, logic, op-amp gain), not for analog precision work; export SPICE for that.</p></details>
   <details><summary>Can I order a real PCB from it?</summary><p>Yes. Export Gerbers (File ▸ Export) and upload the zip to a PCB maker. Run DRC first, and check the board in the fab's Gerber viewer before ordering.</p></details>
+  <details><summary>How is it funded?</summary><p>designElectronics is sponsored by <a href="https://treantlabs.com" target="_blank" rel="noopener">Treant Labs</a>. It stays free; if it helps you, you can <a href="https://razorpay.me/@treant" target="_blank" rel="noopener">donate via Razorpay</a> (UPI, cards, netbanking).</p></details>
   <details><summary>A part I need is missing.</summary><p>Open an <a href="https://github.com/rORrEtboLt/designElectronics/issues">issue</a> with the part name and a datasheet link, or make it yourself as a <code>.dezpart</code> and send it as a pull request so everyone gets it.</p></details>
   <h3>Contribute</h3>
   <p>Parts are the easiest way to help: each one is a small generator in <code>src/catalog.cpp</code> (or a table row). Run <code>--selftest</code> before you open a pull request. Bug reports with a <code>.dez</code> file attached are gold.</p>
@@ -691,6 +694,7 @@ designElectronics --export-examples DIR   write the example designs as .dez file
 <footer><div class="inner">
   <span>designElectronics · MIT licence · fonts: Lato &amp; Source Code Pro (SIL OFL)</span>
   <span><a href="https://github.com/rORrEtboLt/designElectronics">GitHub</a> · <a href="https://github.com/rORrEtboLt/designElectronics/issues">Issues</a> · <a href="#faq">FAQ</a></span>
+  <span>Sponsored by <a href="https://treantlabs.com" target="_blank" rel="noopener">Treant Labs</a> · <a href="https://razorpay.me/@treant" target="_blank" rel="noopener">Donate</a></span>
   <a class="ph-badge" href="https://www.producthunt.com/products/designelectronics?embed=true&amp;utm_source=badge-featured&amp;utm_medium=badge&amp;utm_campaign=badge-designelectronics" target="_blank" rel="noopener noreferrer">
     <img class="light" alt="designElectronics - Describe a circuit, watch an AI agent build it | Product Hunt" width="250" height="54" loading="lazy" src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1283098&amp;theme=light&amp;t=1792258135338">
     <img class="dark" alt="designElectronics - Describe a circuit, watch an AI agent build it | Product Hunt" width="250" height="54" loading="lazy" src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1283098&amp;theme=dark&amp;t=1792258135338">
