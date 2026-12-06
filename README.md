@@ -107,6 +107,9 @@ Built in C++17 with **SDL3** and SDL3_ttf. No other dependencies.
 | **Custom parts** | Make your own components: import a `.dezpart` model (name, datasheet, pins, silkscreen, schematic symbol, drawing, simulation model) or a short datasheet block, and it joins the parts bin under **Custom** for every project. AI assistants can do the same over MCP (`import_part_model`, `export_part_model`, `list_part_models`). See [docs/PART_MODELS.md](docs/PART_MODELS.md). |
 | **Export** | Gerber RS-274X + Excellon drill (zipped, ready to upload to a fab), SVG and PNG of any view, Bill of Materials (CSV), XML netlist, SPICE netlist. |
 | **Editing** | Undo/redo, copy/cut/paste (clipboard is JSON, so you can paste between windows or apps), duplicate, rotate, flip, z-order, rubber-band selection, notes, snap-to-grid, keyboard nudging. |
+| **Drawing & pictures** | Rectangles, lines, circles, text and pictures on the canvas (bottom bar, or one **Draw** menu on phones): four stroke widths, solid or dashed, point text or wrapping text boxes edited in place. Paste, drop or insert PNG, JPEG, GIF, BMP, WebP, PSD or SVG pictures, then resize, rotate and frame them. Markup is saved in the project but never reaches the netlist, the simulation or the Gerbers. |
+| **Tools** | **Tools ▸ Resistor Color Code**: 3–6 bands ↔ value, tolerance, temperature coefficient and SMD marking; the same calculator edits a selected resistor in the Inspector. **Tools ▸ Simulation**: start, restart and a details sheet. Optional precise `.tran`/`.ac`/`.dc` analysis through an installed ngspice (desktop; see [docs/NGSPICE.md](docs/NGSPICE.md)). |
+| **Settings** | **View ▸ Settings**: rebind 16 shortcuts and the middle / right / space-drag mouse buttons, and set the interface text size (12–20 pt). Saved in a commented `config.toml`. |
 | **Mobile-friendly** | Adaptive layout: on narrow screens the parts bin and inspector become slide-over drawers and the toolbar grows larger. One finger pans, two fingers pinch-zoom, long-press opens context menus. Respects safe areas. Autosaves continuously, so nothing is lost if the OS kills the app. |
 | **Stack** | A Photoshop-style stack of components (tab next to Parts; a drawer on phones): move a component up or down, group selected parts so they share one level, ungroup them again, click to select, double-click to zoom, hide parts per view, lock them. Groups never nest. Badges flag unrouted connections, parts without a simulation model, damaged parts and live LED brightness. |
 | **Version history** | Every save keeps a version on your device, with a summary of what changed ("R1 resistance 220Ω → 330Ω · Added LED2"). **File ▸ Version History** lets you restore any version or open it as a copy — offline, on every platform. |
@@ -115,7 +118,7 @@ Built in C++17 with **SDL3** and SDL3_ttf. No other dependencies.
 | **Videos & GIFs** | **File ▸ Export ▸ Video or GIF** records the running circuit for Instagram Reels / YouTube Shorts / TikTok (9:16), Instagram posts (4:5), square (1:1) and YouTube (16:9): MP4 (H.264, bundled public-domain encoder) or animated GIF, optionally touring breadboard → schematic → PCB. |
 | **Embed & web** | **File ▸ Embed in a Website** gives you an `<iframe>` for blogs: readers switch views, pan, zoom and run the simulation. The design is packed into the link, so nothing is uploaded. The same app runs in the browser at [rorretbolt.github.io/designElectronics/app](https://rorretbolt.github.io/designElectronics/app/) (WebAssembly). |
 | **AI tab** | Describe a circuit in plain language and the AI tool you already have — **Claude Code** (or Codex / Gemini CLI, or any custom command) — builds it live in the open design: parts, breadboard placement, wiring, sketches and a simulation check. Every change is undoable; the agent may only use designElectronics' tools and connects over 127.0.0.1 with a one-time token. |
-| **AI assistants (MCP)** | Run `designElectronics --mcp` and Claude, Cursor or any MCP client can design for you: search parts, add and wire them, plug them into breadboards, simulate, autoroute, run DRC and export Gerbers. Works offline over stdio. See [docs/MCP.md](docs/MCP.md). |
+| **AI assistants (MCP)** | Run `designElectronics --mcp` and Claude, Cursor or any MCP client can design for you: search parts, add and wire them, plug them into breadboards, simulate, autoroute, run DRC and export Gerbers. With the app open, it works on the design on your screen (changes appear live and can be undone); otherwise on its own copy. Works offline. See [docs/MCP.md](docs/MCP.md). |
 | **Desktop niceties** | Menus, shortcuts, tooltips, trackpad pinch/scroll, drag-and-drop of `.dez` files onto the window, file associations (macOS, Linux). |
 
 ## Project layout
@@ -155,6 +158,10 @@ Parts are the easiest way to contribute: add a generator in `src/partlib.cpp`
 See [CONTRIBUTING.md](CONTRIBUTING.md); contributors sign a short
 [CLA](CLA.md) on their first pull request.
 
+Thanks to [LeonhardtHUST](https://github.com/LeonhardtHUST), whose fork contributed
+the drawing tools and pictures, settings, the component stack, the colour-code and
+ngspice tools, the personal part library and attaching MCP to the open design.
+
 ## Support
 
 designElectronics is free and sponsored by [Treant Labs](https://treantlabs.com).
@@ -166,3 +173,6 @@ Code: MIT, © 2026 Nesara Hippla (see [LICENSE](LICENSE)). Fonts: SIL Open Font 
 (see [assets/fonts/OFL.txt](assets/fonts/OFL.txt)). Video encoding uses
 [minih264](https://github.com/lieff/minih264) and [minimp4](https://github.com/lieff/minimp4)
 (public domain, CC0; see [third_party](third_party)).
+
+Every third-party component and its licence is listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), also shown in **Help ▸ About ▸ Licences**.
