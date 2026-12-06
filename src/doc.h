@@ -14,7 +14,7 @@
 constexpr const char* kFileFormat = "designElectronics";
 constexpr int kFileVersion = 3;  // 2 adds "annos"; 3 adds part "group" (hierarchy levels)
 constexpr const char* kFileExt = ".dez";
-constexpr const char* kAppVersion = "0.2.1";
+constexpr const char* kAppVersion = "0.3.0";
 // Sponsor and donations (Help ▸ About, Help ▸ Donate…)
 constexpr const char* kSponsorName = "Treant Labs";
 constexpr const char* kSponsorUrl = "https://treantlabs.com";
