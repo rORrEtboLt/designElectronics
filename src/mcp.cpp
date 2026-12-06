@@ -32,8 +32,10 @@
 
 #include "doc.h"
 #include "history.h"
+#include "live.h"
 #include "mcp.h"
 #include "net.h"
+#include "partmodels.h"
 #include "probe.h"
 #include "tools.h"
 
@@ -85,6 +87,15 @@ Json schema(std::initializer_list<std::pair<const char*, Json>> props, std::init
     return s;
 }
 
+// Tools that only look: they never commit this server to its own design, so an
+// app that appears later can still be attached to.
+bool isReadOnlyTool(const std::string& name) {
+    static const std::set<std::string> kReadOnly = {"get_design", "list_parts", "get_part_info",
+                                                    "list_part_models", "get_part_model", "run_drc",
+                                                    "measure", "check_specs", "look"};
+    return kReadOnly.count(name) > 0;
+}
+
 class Server {
 public:
     Server() : doc_(ownDoc_) {}
@@ -94,7 +105,13 @@ public:
     Json call(const std::string& name, const Json& a);
     // hooks (in-app session) and forwarding (proxy to the app)
     std::function<void()> beforeEdit, afterEdit, onReplaced;
-    std::function<bool(const std::string& name, const Json& args, std::string& text, bool& isError, std::string& image)> forward;
+    // Tool calls go to the app the user has open, when this server can find one.
+    // kSent: the app answered into `text`; kNoApp: nothing to attach to, so the
+    // call runs on this server's own design; kFailed: the app is gone mid-session.
+    enum class Forward { kSent, kNoApp, kFailed };
+    std::function<Forward(const std::string& name, const Json& args, std::string& text, bool& isError, std::string& image)> forward;
+    // Is the design behind `forward` live right now? (the initialize instructions)
+    std::function<bool()> connected;
     std::function<bool(int view, std::string& png, std::string& err)> render;
     std::string image;  // base64 PNG returned by the last tool (look)
 
@@ -367,6 +384,33 @@ Json Server::tools() const {
     add("get_part_info", "Pins, properties (with allowed values) and simulation behaviour of a part type.",
         schema({{"type", prop("string", "Part type id from list_parts")}, {"properties", prop("object", "Optional property values, e.g. {\"pins\":\"16\"}")}},
                {"type"}));
+    add("list_part_models",
+        "List part models: the built-in library plus the models installed from .dezpart files. Returns the id, name, "
+        "category, pin count and source of each one. Use get_part_model for the full definition.",
+        schema({{"query", prop("string", "Words to match in the name, id, category or tags")},
+                {"scope", prop("string", "all (default), builtin or custom")}}));
+    add("get_part_model",
+        "The full model of one part: metadata (name, category, datasheet, tags, author), pins with their position in every "
+        "view, internal connections (buses), the drawing primitives and the simulation definition. This is the document "
+        "export_part_model writes and import_part_model accepts.",
+        schema({{"type", prop("string", "Part type id from list_part_models")}}, {"type"}));
+    add("import_part_model",
+        "Import a part model: a file (path), a model document (json), or one datasheet block in the parts/*.txt format "
+        "(`block`, e.g. \"[74HC03]\\ntitle = Quad NAND\\npackage = DIP-14\\npins = 1A 1B 1Y …\"). The model is validated, "
+        "written to the user library and registered, so list_parts and add_part can use it immediately. A type that "
+        "collides with a built-in part needs \"replaces\": true in its meta.",
+        schema({{"path", prop("string", "File to read (.dezpart or .json)")},
+                {"json", prop("object", "Model document, as returned by get_part_model")},
+                {"block", prop("string", "One [PART] datasheet block")},
+                {"overwrite", prop("boolean", "Replace the installed model of the same type")}}));
+    add("export_part_model",
+        "Write a part model to a .dezpart file (without a path the JSON is returned inline). Works for built-in parts too, "
+        "which is the easiest way to start a custom model from an existing one.",
+        schema({{"type", prop("string", "Part type id from list_part_models")},
+                {"path", prop("string", "Output file; omit to get the JSON inline")}},
+               {"type"}));
+    add("delete_part_model", "Delete a user model from the library. Built-in parts can't be deleted.",
+        schema({{"type", prop("string", "Part type id")}}, {"type"}));
     add("new_design", "Start a new, empty design (discards the in-memory design).",
         schema({{"title", prop("string", "Design title")}, {"notes", prop("string", "Project description")}}));
     add("open_design", "Open a .dez file.", schema({{"path", prop("string", "Path to a .dez file")}}, {"path"}));
@@ -478,7 +522,10 @@ Json Server::tools() const {
 
 // Tools that change the design get undo checkpoints / redraws in the app.
 Json Server::call(const std::string& name, const Json& a) {
-    static const std::set<std::string> readOnly = {"list_parts", "get_part_info", "get_design", "simulate", "run_drc", "export", "measure", "check_specs", "look"};
+    static const std::set<std::string> readOnly = {"list_parts", "get_part_info", "get_design", "simulate", "run_drc", "export",
+                                                  "measure", "check_specs", "look",
+                                                  "list_part_models", "get_part_model", "export_part_model",
+                                                  "import_part_model", "delete_part_model"};
     bool edits = !readOnly.count(name);
     bool replaces = name == "new_design" || name == "open_design" || name == "load_example";
     if (edits && beforeEdit) beforeEdit();
@@ -532,9 +579,13 @@ Json Server::callImpl(const std::string& name, const Json& a) {
         };
         Json out = Json::array();
         int total = 0;
+        std::set<std::string> seen;
         for (auto& e : partLibrary()) {
             if (!cat.empty() && lower(e.category) != cat) continue;
             std::string hay = lower(e.title + " " + e.type + " " + e.category);
+            Props mp = mergedProps(e.type, e.props);  // part numbers are searchable too ("NE555")
+            auto pt = mp.find("part");
+            if (pt != mp.end()) hay += " " + lower(pt->second);
             if (!words.empty())
                 if (PartDefPtr d = getPartDef(e.type, e.props)) hay += " " + lower(d->description);
             auto has = [&](const std::string& w) {  // at the start of a word: "imu" must not match "simulated"
@@ -551,6 +602,7 @@ Json Server::callImpl(const std::string& name, const Json& a) {
                 if (!hit) ok = false;
             }
             if (!ok) continue;
+            seen.insert(e.type);
             if (++total > 80) continue;
             Json j = Json::object();
             j.set("type", e.type);
@@ -563,12 +615,31 @@ Json Server::callImpl(const std::string& name, const Json& a) {
             }
             out.push(j);
         }
+        // Custom models (imported .dezpart files and installed models) are not in
+        // partLibrary(); list them too so an AI can use what the user authored.
+        for (auto& e : customPartEntries()) {
+            if (seen.count(e.type)) continue;
+            if (!cat.empty() && lower(e.category) != cat) continue;
+            PartDefPtr d = getPartDef(e.type, {});
+            std::string hay = lower(e.title + " " + e.type + " " + e.category + (d ? " " + d->tags : ""));
+            bool ok = true;
+            for (auto& w : words) if (hay.find(w) == std::string::npos) ok = false;
+            if (!ok) continue;
+            if (++total > 80) continue;
+            Json j = Json::object();
+            j.set("type", e.type);
+            j.set("title", e.title);
+            j.set("category", e.category);
+            j.set("custom", true);
+            out.push(j);
+        }
         Json r = Json::object();
         r.set("parts", out);
         if (total > 80) r.set("note", std::to_string(total) + " matches; showing 80. Narrow the query.");
         if (q.empty() && cat.empty()) {
             Json cats = Json::array();
             for (auto& c : partCategories()) cats.push(c);
+            cats.push("Custom");
             r.set("categories", cats);
         }
         return r;
@@ -582,6 +653,10 @@ Json Server::callImpl(const std::string& name, const Json& a) {
         j.set("title", d->title);
         j.set("category", d->category);
         j.set("description", d->description);
+        if (!d->datasheet.empty()) j.set("datasheet", d->datasheet);
+        if (!d->tags.empty()) j.set("tags", d->tags);
+        if (!d->silkscreen.empty()) j.set("silkscreen", d->silkscreen);
+        j.set("custom", isCustomType(type));
         j.set("simulation", d->sim.empty() ? std::string("none (pinout only)") : d->sim);
         Json props = Json::object();
         for (auto& kv : mergedProps(type, propsFromJson(a["properties"]))) props.set(kv.first, kv.second);
@@ -604,6 +679,143 @@ Json Server::callImpl(const std::string& name, const Json& a) {
             j.set("pins", pinList(*d));
         }
         return j;
+    }
+    if (name == "list_part_models") {
+        std::string q = lower(a["query"].str()), scope = lower(a["scope"].str("all"));
+        if (scope.empty()) scope = "all";
+        Json out = Json::array();
+        std::set<std::string> seen;
+        auto add = [&](const LibEntry& e, const char* source) {
+            PartDefPtr d = getPartDef(e.type, e.props);
+            std::string hay = lower(e.title + " " + e.type + " " + e.category + (d ? " " + d->tags : ""));
+            if (!q.empty() && hay.find(q) == std::string::npos) return;
+            Json j = Json::object();
+            j.set("type", e.type);
+            j.set("name", e.title);
+            j.set("category", e.category);
+            j.set("source", source);
+            if (d) j.set("pins", (int)d->pins.size());
+            if (std::string(source) == "custom") {
+                PartModel m;
+                if (userPartModel(e.type, m)) {
+                    j.set("installed", true);
+                    j.set("file", m.path);
+                    if (!m.meta.datasheet.empty()) j.set("datasheet", m.meta.datasheet);
+                    if (!m.meta.tags.empty()) {
+                        Json t = Json::array();
+                        for (auto& s : m.meta.tags) t.push(s);
+                        j.set("tags", t);
+                    }
+                } else {
+                    j.set("installed", false);
+                }
+            }
+            out.push(j);
+        };
+        if (scope != "custom")
+            for (auto& e : partLibrary()) {
+                seen.insert(e.type);
+                add(e, "builtin");
+            }
+        if (scope != "builtin")
+            for (auto& e : customPartEntries()) {
+                if (seen.count(e.type)) continue;
+                add(e, "custom");
+            }
+        Json r = Json::object();
+        r.set("models", out);
+        r.set("count", (int)out.size());
+        return r;
+    }
+    if (name == "get_part_model") {
+        std::string type = a["type"].str();
+        PartModel m;
+        if (!userPartModel(type, m)) {
+            PartDefPtr d = getPartDef(type, {});
+            if (!d) fail("unknown part type '" + type + "' (use list_part_models)");
+            m.def = *d;
+            m.meta.id = type;
+            m.meta.name = d->title;
+            m.meta.category = d->category;
+            m.meta.datasheet = d->datasheet;
+            m.meta.source = "builtin";
+            std::string cur;
+            for (char c : d->tags) {
+                if (c == ' ' || c == ',') {
+                    if (!cur.empty()) m.meta.tags.push_back(cur);
+                    cur.clear();
+                } else {
+                    cur += c;
+                }
+            }
+            if (!cur.empty()) m.meta.tags.push_back(cur);
+        }
+        return partModelToJson(m);
+    }
+    if (name == "import_part_model") {
+        PartModel m;
+        std::string err;
+        std::string path = a["path"].str();
+        if (!path.empty()) {
+            if (!readPartModelFile(path, m, &err)) fail(err);
+        } else if (a["json"].isObject()) {
+            if (!partModelFromJson(a["json"], m, &err)) fail(err);
+        } else if (!a["block"].str().empty()) {
+            Json doc = Json::object();
+            doc.set("format", "designElectronics-part");
+            doc.set("version", 2);
+            doc.set("block", a["block"].str());
+            if (!partModelFromJson(doc, m, &err)) fail(err);
+        } else {
+            fail("give a file path, a json model or a datasheet block");
+        }
+        std::vector<std::string> warns;
+        if (!installPartModel(m, a["overwrite"].boolean(), &err, &warns)) fail(err);
+        Json r = Json::object();
+        r.set("ok", true);
+        r.set("type", m.def.type);
+        r.set("name", m.meta.name);
+        r.set("pins", (int)m.def.pins.size());
+        r.set("file", partModelPathFor(m.def.type));
+        if (!warns.empty()) {
+            Json w = Json::array();
+            for (auto& s : warns) w.push(s);
+            r.set("warnings", w);
+        }
+        r.set("hint", "Add it with add_part {\"type\": \"" + m.def.type + "\"}.");
+        return r;
+    }
+    if (name == "export_part_model") {
+        std::string type = a["type"].str();
+        PartModel m;
+        if (!userPartModel(type, m)) {
+            PartDefPtr d = getPartDef(type, {});
+            if (!d) fail("unknown part type '" + type + "' (use list_part_models)");
+            m.def = *d;
+            m.meta.id = type;
+            m.meta.name = d->title;
+            m.meta.category = d->category;
+            m.meta.datasheet = d->datasheet;
+            m.meta.source = "builtin";
+        }
+        std::string path = a["path"].str();
+        if (path.empty()) return partModelToJson(m);
+        std::string err;
+        if (!writePartModelFile(path, m, &err)) fail(err);
+        Json r = Json::object();
+        r.set("ok", true);
+        r.set("path", path);
+        r.set("type", m.def.type);
+        return r;
+    }
+    if (name == "delete_part_model") {
+        std::string type = a["type"].str();
+        std::string err;
+        if (!removePartModel(type, &err)) fail(err);
+        Json r = Json::object();
+        r.set("ok", true);
+        r.set("removed", type);
+        return r;
     }
     if (name == "new_design") {
         doc_.clear();
@@ -675,6 +887,13 @@ Json Server::callImpl(const std::string& name, const Json& a) {
         Connectivity c = conn();
         Json j = Json::object();
         j.set("title", doc_.title);
+        if (!live_) {
+            // Say which design this is: assistants otherwise report the server's
+            // own empty design as "the document the user has open".
+            j.set("standalone", true);
+            j.set("note", "Not attached to a designElectronics window: this is this MCP server's own design. "
+                          "If the user expects the design they see in the app, open the app before the MCP client starts this server.");
+        }
         if (!doc_.notesText.empty()) j.set("notes", doc_.notesText);
         if (!path_.empty()) j.set("path", path_);
         if (!doc_.specs.empty()) j.set("specs", specsJson());
@@ -1116,8 +1335,14 @@ Json Server::handle(const Json& msg, bool& reply) {
         info.set("name", "designElectronics");
         info.set("version", kAppVersion);
         r.set("serverInfo", info);
-        r.set("instructions", std::string(forward ? "You are connected to the designElectronics app the user has open: every change "
-                                                   "appears live on their screen. Start with get_design to see the current design. " : "") +
+        bool live = connected && connected();
+        r.set("instructions",
+              std::string(live ? "You are connected to the designElectronics app the user has open: every change appears live on "
+                                 "their screen, and every tool reads and writes that design. Start with get_design to see it. "
+                               : forward ? "Not attached to a designElectronics window yet: until one answers, tools work on this "
+                                           "server's own design. get_design says which design you are looking at; it attaches to the "
+                                           "app automatically if the user opens it before the first change. "
+                                        : "") +
               "Design electronics: breadboard, schematic and PCB views that share one netlist. Find parts with list_parts, add them "
               "with add_part, wire pins with connect (many at once with its wires list) or plug parts into a breadboard with "
               "place_on_breadboard. Record what the circuit must do as living specs (add_spec), check behaviour over time with measure, "
@@ -1141,18 +1366,25 @@ Json Server::handle(const Json& msg, bool& reply) {
         Json r = Json::object();
         try {
             const Json& args = p["arguments"].isObject() ? p["arguments"] : Json::object();
+            std::string name = p["name"].str();
+            std::string out;
+            bool isErr = false, answered = false;
             if (forward) {
-                std::string out, img;
-                bool isErr = false;
-                if (!forward(p["name"].str(), args, out, isErr, img)) out = "Error: couldn't reach the designElectronics app (is it still open?)", isErr = true;
-                item.set("text", out);
-                r.set("isError", isErr);
+                std::string img;
+                Forward f = forward(name, args, out, isErr, img);
                 image = img;
-            } else {
-                Json out = call(p["name"].str(), args);
-                item.set("text", text(out));
-                r.set("isError", false);
+                answered = f != Forward::kNoApp;
+                if (f == Forward::kFailed) {
+                    out = "Error: couldn't reach the designElectronics app (is it still open?)";
+                    isErr = true;
+                }
             }
+            if (!answered) {  // this server's own design
+                out = text(call(name, args));
+                isErr = false;
+            }
+            item.set("text", out);
+            r.set("isError", isErr);
         } catch (const ToolError& e) {
             item.set("text", "Error: " + e.msg);
             r.set("isError", true);
@@ -1202,7 +1434,7 @@ std::string McpSession::callTool(const std::string& name, const Json& args, bool
     }
 }
 
-int runMcpServer(int connectPort, const std::string& token) {
+int runMcpServer(int connectPort, const std::string& token, McpAttach attach) {
     // Protocol messages go to the real stdout; anything else printed by the
     // library code (diagnostics) is redirected to stderr so it can't corrupt
     // the JSON-RPC stream.
@@ -1213,33 +1445,88 @@ int runMcpServer(int connectPort, const std::string& token) {
     if (!proto) return 1;
 
     Server server;
+    loadUserPartModels();  // the user's .dezpart models are usable from the first call
 #ifdef DE_HAVE_NET
-    // proxy mode: tool calls go to the running app over 127.0.0.1
+    // Proxy mode: tool calls go to the running app over 127.0.0.1. The app tells
+    // us where its bridge is (--connect, the AI tab) or publishes a record we can
+    // find (live.h), so a client started by hand edits the design on screen.
     net::Sock appSock = net::kInvalid;
-    std::string appBuf;
+    std::string appBuf, appToken = token;
+    bool attached = false;      // attached to an app right now
+    bool everAttached = false;  // attached once: never fall back to a private copy afterwards
+    bool privateDesign = attach == McpAttach::kStandalone;
+
+    auto attachTo = [&](const LiveInstance& in) {
+        net::Sock s = net::connectLocal(in.port);
+        if (s == net::kInvalid) return false;
+        net::setTimeout(s, 900000);  // a simulation can keep the app busy for a while
+        appSock = s;
+        appToken = in.token;
+        attached = everAttached = true;
+        fprintf(stderr, "designElectronics: attached to the open app (pid %d)\n", in.pid);
+        return true;
+    };
+    auto findApp = [&]() {
+        for (const LiveInstance& in : live::instances())
+            if (live::hello(in) && attachTo(in)) return true;
+        return false;
+    };
+    auto ask = [&](const Json& req, std::string& out, bool& isErr, std::string& image) {
+        std::string line;
+        if (!net::sendAll(appSock, req.dump(-1) + "\n") || !net::readLine(appSock, appBuf, line)) {
+            net::closeSock(appSock);
+            appSock = net::kInvalid;
+            attached = false;
+            return false;
+        }
+        Json resp = Json::parse(line);
+        out = resp["text"].str();
+        isErr = resp["isError"].boolean();
+        image = resp["image"].str();  // look and layout tools send a picture back
+        return true;
+    };
+
     if (connectPort > 0) {
+        // the AI tab: it names its bridge and hands over the token
+        attached = everAttached = true;
         server.forward = [&](const std::string& name, const Json& args, std::string& text, bool& isError, std::string& image) {
             if (appSock == net::kInvalid) appSock = net::connectLocal(connectPort);
-            if (appSock == net::kInvalid) return false;
+            if (appSock == net::kInvalid) return Server::Forward::kFailed;
+            net::setTimeout(appSock, 900000);
             Json req = Json::object();
             req.set("token", token);
             req.set("name", name);
             req.set("arguments", args);
-            std::string line;
-            if (!net::sendAll(appSock, req.dump(-1) + "\n") || !net::readLine(appSock, appBuf, line)) {
-                net::closeSock(appSock);
-                appSock = net::kInvalid;
-                return false;
-            }
-            Json resp = Json::parse(line);
-            text = resp["text"].str();
-            isError = resp["isError"].boolean();
-            image = resp["image"].str();
-            return true;
+            return ask(req, text, isError, image) ? Server::Forward::kSent : Server::Forward::kFailed;
         };
+    } else if (attach != McpAttach::kStandalone) {
+        if (attach == McpAttach::kRequire && !findApp()) {
+            fprintf(stderr, "designElectronics: no running app to attach to\n");
+            return 1;
+        }
+        server.forward = [&](const std::string& name, const Json& args, std::string& text, bool& isError, std::string& image) {
+            if (privateDesign) return Server::Forward::kNoApp;  // the private design, and it stays private
+            if (appSock == net::kInvalid && !findApp()) {
+                bool required = attach == McpAttach::kRequire;
+                if (everAttached || required) return Server::Forward::kFailed;
+                // Changing anything here would make attaching later lose that work.
+                if (!isReadOnlyTool(name)) privateDesign = true;
+                return Server::Forward::kNoApp;
+            }
+            Json req = Json::object();
+            req.set("token", appToken);
+            req.set("name", name);
+            req.set("arguments", args);
+            return ask(req, text, isError, image) ? Server::Forward::kSent : Server::Forward::kFailed;
+        };
+        if (attach == McpAttach::kAuto) {
+            findApp();  // attach now when the app is there
+            if (!attached) fprintf(stderr, "designElectronics: no running app found, using this server's own design\n");
+        }
     }
+    server.connected = [&]() { return attached; };
 #else
-    (void)connectPort; (void)token;
+    (void)connectPort; (void)token; (void)attach;
 #endif
     std::string line;
     while (std::getline(std::cin, line)) {

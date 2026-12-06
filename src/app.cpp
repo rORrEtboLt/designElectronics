@@ -1,5 +1,11 @@
 #include "app.h"
+#include "colorcode.h"
 #include "logo.h"
+#include "partmodels.h"
+#include "licenses.h"
+#include "settings.h"
+#include "textfmt.h"
+#include "uitext.h"
 
 #include <algorithm>
 #include <cmath>
@@ -33,7 +39,13 @@ bool App::init(int argc, char** argv) {
 #ifndef __EMSCRIPTEN__
     SDL_SetWindowMinimumSize(win, 360, 480);
 #endif
+    // Preferences first: a damaged or read-only config.toml has to be reported, and an
+    // old settings.json is migrated here.
+    settingsInit();
     loadGitHubSettings();
+    loadWirePrefs();  // colours and widths the user picked for new wires
+    loadBindings();   // keyboard and mouse mapping
+    loadUIFontSize(); // interface text size from View ▸ Settings
     webRegisterApp(this);
     if (SDL_Surface* icon = makeLogoSurface(256)) {
         SDL_SetWindowIcon(win, icon);
@@ -44,9 +56,18 @@ bool App::init(int argc, char** argv) {
     SDL_SetRenderVSync(ren, 1);
     SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
     g.init(ren);
+    imageCache.setRenderer(ren);  // picture annotations rasterize/cache here
     ui.g = &g;
     ui.in = &in;
     ui.window = win;
+    // A settings problem is worth one toast, never a dialog on startup.
+    if (!settingsWarning().empty()) ui.toast(uiText(settingsWarning()), 6);
+
+    // Installed part models live outside the project, so they are available in
+    // every design and to the MCP tools.
+    std::vector<std::string> modelProblems;
+    loadUserPartModels(&modelProblems);
+    for (auto& p : modelProblems) SDL_Log("part library: %s", p.c_str());
 
     std::string openPath;
     for (int i = 1; i < argc; i++) {
@@ -76,12 +97,18 @@ bool App::init(int argc, char** argv) {
         savedRevision = doc.revision;
     }
     autosaveRevision = doc.revision;
+    // A design is on screen: MCP clients the user starts (or already started) can
+    // attach to it from here on (see live.h).
+    ensureAgentBridge();
     return true;
 }
 
 void App::shutdown() {
+    stopAgentBridge();
     autosave(true);
     g.shutdown();
+    imageCache.clear();  // its textures belong to the renderer we are about to destroy
+    imageCache.setRenderer(nullptr);
     if (ren) SDL_DestroyRenderer(ren);
     if (win) SDL_DestroyWindow(win);
 }
@@ -120,7 +147,7 @@ void App::layout() {
     float density = SDL_GetWindowPixelDensity(win);
     float display = SDL_GetWindowDisplayScale(win);
     float base = std::max(1.0f, display);
-    ui.s = base * userScale;
+    ui.s = base * userScale * (float)uiFontSize / 14.f;  // View ▸ Settings text size, 14 = normal
     float s = ui.s;
     compact = (float)winW / s < 860;
     SDL_Rect safe{0, 0, winW, winH};
@@ -200,6 +227,8 @@ static void restoreSnapshot(Document& doc, const std::string& s) {
     int rev = doc.revision;
     std::string title = doc.title;
     std::string err;
+    // Snapshots carry no picture bytes (Document::toJson leaves them out): the store
+    // is content addressed and immutable, so deserialize() keeps what is in memory.
     doc.deserialize(s, &err);
     doc.revision = rev + 1;
 }
@@ -224,6 +253,7 @@ void App::pruneSelection() {
     for (auto it = selParts.begin(); it != selParts.end();) it = doc.part(*it) ? std::next(it) : selParts.erase(it);
     for (auto it = selWires.begin(); it != selWires.end();) it = doc.wire(*it) ? std::next(it) : selWires.erase(it);
     for (auto it = selNotes.begin(); it != selNotes.end();) it = doc.note(*it) ? std::next(it) : selNotes.erase(it);
+    for (auto it = selAnnos.begin(); it != selAnnos.end();) it = doc.anno(*it) ? std::next(it) : selAnnos.erase(it);
 }
 
 // ---------------------------------------------------------------------------
@@ -245,13 +275,14 @@ void App::confirmDiscard(std::function<void()> then) {
 void App::newDoc() {
     confirmDiscard([this]() {
         clearCustomParts();
+        reloadUserPartModels();  // the installed library survives "New design"
         customEntries.clear();
         newProjectContents(doc);
         filePath.clear();
         savedRevision = doc.revision;
         undoStack.clear();
         redoStack.clear();
-        selParts.clear(); selWires.clear(); selNotes.clear();
+        selParts.clear(); selWires.clear(); selNotes.clear(); selAnnos.clear();
         for (auto& c : cam) c.valid = false;
         simOn = false;
         drcIssues.clear();
@@ -265,6 +296,15 @@ static bool endsWith(const std::string& s, const std::string& suf) {
     return a == suf;
 }
 
+// A dropped or picked file is treated as a picture when its name says so; the bytes
+// themselves are sniffed by imageImport, never trusted from the name.
+static bool isImagePath(const std::string& p) {
+    static const char* exts[] = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".svg", ".psd", ".tga", ".targa"};
+    for (const char* e : exts)
+        if (endsWith(p, e)) return true;
+    return false;
+}
+
 bool App::loadFile(const std::string& path) {
     if (endsWith(path, ".fzpz") || endsWith(path, ".fzp")) { importFritzing(path); return true; }
     bool ok = false;
@@ -274,21 +314,36 @@ bool App::loadFile(const std::string& path) {
     Json j = Json::parse(text, &perr);
     if (!perr.empty()) { ui.dialog("Could not open file", {"The file is not valid designElectronics JSON.", perr}, {}); return false; }
     if (j["format"].str() == "designElectronics-part" || (j.has("pins") && j.has("graphics"))) {
-        PartDef def;
+        PartModel m;
         std::string err;
-        const Json& pj = j.has("part") ? j["part"] : j;
-        if (!partDefFromJson(pj, def, &err)) { ui.dialog("Could not import part", {err}, {}); return false; }
-        registerCustomPart(def);
-        bool exists = false;
-        for (auto& e : customEntries) if (e.type == def.type) exists = true;
-        if (!exists) customEntries.push_back({def.type, def.title, "Custom", {}});
+        if (!partModelFromJson(j, m, &err)) { ui.dialog("Could not import part", {err}, {}); return false; }
+        if (isCustomType(m.def.type)) {
+            PartModel copy = m;
+            ui.dialog("Already in the part library",
+                      {"\"" + m.meta.name + "\" (" + m.def.type + ") is already installed. Replace it with this file?"},
+                      {{"Cancel", []() {}, false},
+                       {"Replace", [this, copy]() {
+                            std::string e;
+                            if (!installPartModel(copy, true, &e, nullptr)) { ui.dialog("Could not import part", {e}, {}); return; }
+                            category = -2;
+                            ui.toast("Replaced \"" + copy.meta.name + "\" in the part library.");
+                        }, true}});
+            return true;
+        }
+        std::vector<std::string> warnings;
+        if (!installPartModel(m, false, &err, &warnings)) { ui.dialog("Could not import part", {err}, {}); return false; }
         category = -2;
-        ui.toast("Imported part \"" + def.title + "\" — find it under Custom in the parts bin.");
+        std::string msg = "Imported \"" + m.meta.name + "\" into the part library.";
+        if (!warnings.empty()) msg += " " + warnings.front();
+        ui.toast(msg, 5);
         return true;
     }
     std::string err;
     std::vector<std::string> before;
-    if (!doc.fromJson(j, &err)) { ui.dialog("Could not open file", {err}, {}); return false; }
+    if (!doc.fromJson(j, &err)) { ui.dialog(std::string("Could not open file"), {err}, {}); return false; }
+    // fromJson keeps the pictures already in memory (undo snapshots carry no bytes);
+    // for a different design the previous ones are just dead weight.
+    doc.pruneImages();
     customEntries.clear();
     for (auto& lj : j["library"].items())
         if (isCustomType(lj["type"].str())) customEntries.push_back({lj["type"].str(), lj["title"].str(), "Custom", {}});
@@ -296,7 +351,7 @@ bool App::loadFile(const std::string& path) {
     savedRevision = doc.revision;
     undoStack.clear();
     redoStack.clear();
-    selParts.clear(); selWires.clear(); selNotes.clear();
+    selParts.clear(); selWires.clear(); selNotes.clear(); selAnnos.clear();
     for (auto& c : cam) c.valid = false;
     drcIssues.clear();
     simOn = false;
@@ -479,13 +534,16 @@ void App::exportFile(const std::string& kind) {
         if (selParts.size() != 1) { ui.toast("Select one part to export its definition."); return; }
         const PartInst* p = doc.part(*selParts.begin());
         if (!p) return;
-        Json j = Json::object();
-        j.set("format", "designElectronics-part");
-        j.set("version", kFileVersion);
         PartDef def = *p->def;
         def.defaults = mergedProps(p->type, p->props);
-        j.set("part", partDefToJson(def));
-        std::string data = j.dump(1);
+        PartModel m;
+        m.def = def;
+        m.meta.id = def.type;
+        m.meta.name = def.title;
+        m.meta.category = def.category;
+        m.meta.datasheet = def.datasheet;
+        m.meta.source = "json";
+        std::string data = partModelToJson(m).dump(1);
         static const SDL_DialogFileFilter f[] = {{"designElectronics part", "dezpart"}};
         showSave(this, sanitize(p->def->title) + ".dezpart", f, 1, [this, data](const std::string& path0) {
             std::string path = path0;
@@ -493,6 +551,74 @@ void App::exportFile(const std::string& kind) {
             if (writeTextFile(path, data)) ui.toast("Exported part definition to " + path);
         });
     }
+}
+
+// ---------------------------------------------------------------------------
+// Part models: the custom parts in the user library
+// ---------------------------------------------------------------------------
+
+void App::showPartModelInfo(const std::string& type) {
+    PartModel m;
+    if (!userPartModel(type, m)) {
+        PartDefPtr d = getPartDef(type, {});
+        if (!d) return;
+        m.def = *d;
+        m.meta.id = type;
+        m.meta.name = d->title;
+        m.meta.category = d->category;
+        m.meta.datasheet = d->datasheet;
+        m.meta.source = "built-in";
+    }
+    std::vector<std::string> lines;
+    lines.push_back("Id: " + m.def.type);
+    lines.push_back("Category: " + m.def.category);
+    lines.push_back(std::to_string(m.def.pins.size()) + " pins" +
+                    (m.def.sim.empty() ? ", no simulator model" : ", simulator model " + m.def.sim));
+    if (!m.def.silkscreen.empty()) lines.push_back("Silkscreen: " + m.def.silkscreen);
+    if (!m.meta.datasheet.empty()) lines.push_back("Datasheet: " + m.meta.datasheet);
+    if (!m.def.tags.empty()) lines.push_back("Tags: " + m.def.tags);
+    if (!m.path.empty()) lines.push_back("File: " + m.path);
+    if (!m.def.description.empty()) {
+        lines.push_back("");
+        lines.push_back(m.def.description);
+    }
+    ui.dialog(m.meta.name.empty() ? m.def.title : m.meta.name, lines, {});
+}
+
+void App::exportPartModelDialog(const std::string& type) {
+    PartModel m;
+    if (!userPartModel(type, m)) {
+        PartDefPtr d = getPartDef(type, {});
+        if (!d) return;
+        m.def = *d;
+        m.meta.id = type;
+        m.meta.name = d->title;
+        m.meta.category = d->category;
+        m.meta.datasheet = d->datasheet;
+        m.meta.source = "json";
+    }
+    std::string data = partModelToJson(m).dump(1);
+    static const SDL_DialogFileFilter f[] = {{"designElectronics part", "dezpart"}};
+    showSaveDialog(sanitize(m.def.title) + ".dezpart", f, 1, [this, data](const std::string& path0) {
+        std::string path = path0;
+        if (path.rfind("content://", 0) != 0 && !endsWith(path, ".dezpart")) path += ".dezpart";
+        if (writeTextFile(path, data)) ui.toast("Exported model to " + path);
+        else ui.dialog("Export failed", {SDL_GetError()}, {});
+    });
+}
+
+void App::deletePartModelConfirm(const std::string& type) {
+    PartModel m;
+    if (!userPartModel(type, m)) return;
+    std::string name = m.meta.name.empty() ? type : m.meta.name;
+    ui.dialog("Delete this model?",
+              {name + " will be removed from the part library. Designs that already use it keep their own copy."},
+              {{"Cancel", []() {}, false},
+               {"Delete", [this, type]() {
+                    std::string err;
+                    if (!removePartModel(type, &err)) ui.dialog("Could not delete model", {err}, {});
+                    else ui.toast("Deleted model " + type);
+                }, true}});
 }
 
 void App::loadExample(size_t i) {
@@ -505,7 +631,7 @@ void App::loadExample(size_t i) {
         savedRevision = doc.revision;
         undoStack.clear();
         redoStack.clear();
-        selParts.clear(); selWires.clear(); selNotes.clear();
+        selParts.clear(); selWires.clear(); selNotes.clear(); selAnnos.clear();
         for (auto& c : cam) c.valid = false;
         drcIssues.clear();
         simOn = false;
@@ -521,33 +647,126 @@ void App::showAbout() {
                "",
                "Projects are single .dez files (plain JSON) that embed every part they use, so they open offline in any copy of designElectronics. No account, no server.",
                "",
-               "Built with SDL3. Fonts: Lato and Source Code Pro (SIL Open Font License).",
+               "Built with SDL3, stb_image, NanoSVG and libwebp. Fonts: Lato and Source Code Pro (SIL Open Font License). Licences lists every component and its licence.",
                "",
                std::string("Sponsored by ") + kSponsorName + ". designElectronics is free; donations help keep it going."},
-              {{"treantlabs.com", []() { SDL_OpenURL(kSponsorUrl); }, false},
+              {{"Licences", [this]() { openSourceLicenses(ui); }, false},
+               {"treantlabs.com", []() { SDL_OpenURL(kSponsorUrl); }, false},
                {"Donate", []() { SDL_OpenURL(kDonateUrl); }, false},
                {"Close", nullptr, true}});  // Enter just closes; links open only when clicked
 }
 
-void App::showShortcuts() {
-    ui.dialog("Keyboard & touch shortcuts",
-              {"Ctrl/⌘ + N, O, S — new, open, save (Shift+S: save as)",
-               "Ctrl/⌘ + Z / Shift+Z / Y — undo / redo",
-               "Ctrl/⌘ + C, X, V, D — copy, cut, paste, duplicate",
-               "Ctrl/⌘ + A — select all;  Delete/Backspace — delete",
-               "R / Shift+R — rotate 90° clockwise / counter-clockwise;  F — flip;  T — tidy wires",
-               "Arrow keys — nudge (Shift = 10×)",
-               "Ctrl/⌘ + 1, 2, 3 — breadboard, schematic, PCB view",
-               "+ / − / 0 — zoom in / out / fit;  wheel or pinch to zoom",
-               "Space + drag, middle or right drag — pan",
-               "",
-               "Click a pin or hole to start a wire, click to add corners, click another pin to connect (Esc cancels, Backspace undoes a corner).",
-               "Or drag from a pin or breadboard hole to draw a wire.",
-               "Drag a straight run of a wire to slide it; drag a slanted one to bend it; double-click a bend point to remove it.",
-               "0–9 with wires selected — breadboard wire colour (0 black, 1 brown, 2 red … 9 white)",
-               "Click a dashed ratsnest line to turn it into a wire or trace.",
-               "Touch: one finger pans empty space, two fingers pinch-zoom, long-press for the context menu."},
-              {});
+// The dialog is generated from the binding table, so it always shows what the keys
+// really do — including whatever the user rebound in Settings.
+std::vector<std::string> App::shortcutLines() const {
+    std::vector<std::string> lines;
+    lines.reserve(kActionCount + 7);
+    for (int i = 0; i < kActionCount; i++) {
+        Action a = (Action)i;
+        lines.push_back(fillText("{0} — {1}", {actionLabel(a), chordToText(binds.chord[i])}));
+    }
+    for (const char* l : {"Ctrl/⌘ + N, O — new, open;  Ctrl/⌘ + Y — redo",
+                          "Ctrl/⌘ + X, D, A — cut, duplicate, select all",
+                          "T — tidy wires;  arrow keys — nudge (Shift = 10×)",
+                          "+ / − / 0 — zoom in / out / fit;  wheel or pinch to zoom",
+                          "Space + drag, middle or right drag — pan"})
+        lines.push_back(l);
+    lines.push_back(std::string());
+    for (const char* l : {"Click a pin or hole to start a wire, click to add corners, click another pin to connect (Esc cancels, Backspace undoes a corner).",
+                          "Or drag from a pin or breadboard hole to draw a wire.",
+                          "Drag a straight run of a wire to slide it; drag a slanted one to bend it; double-click a bend point to remove it.",
+                          "Middle-click a wire to add a bend point; middle-click a bend point to remove it.",
+                          "0–9 with wires selected — breadboard wire colour (0 black, 1 brown, 2 red … 9 white)",
+                          "Click a dashed ratsnest line to turn it into a wire or trace.",
+                          "Touch: one finger pans empty space, two fingers pinch-zoom, long-press for the context menu.",
+                          "Schematic: tap Space to rotate the selected part (Shift+Space the other way); Space+drag still pans.",
+                          "Shortcuts and mouse buttons can be changed in View ▸ Settings…"})
+        lines.push_back(l);
+    return lines;
+}
+
+void App::showShortcuts() { ui.dialog(std::string("Keyboard & touch shortcuts"), shortcutLines(), {}); }
+
+// ---------------------------------------------------------------------------
+// Keyboard & mouse mapping (the table lives in keys.cpp)
+// ---------------------------------------------------------------------------
+
+void App::loadBindings() {
+    binds = defaultBindings();
+    for (int i = 0; i < kActionCount; i++) {
+        std::string key = std::string("shortcut.") + actionId((Action)i);
+        std::string stored = settingsGet(key.c_str(), "\x01");
+        if (stored == "\x01") continue;  // never saved: keep the default
+        KeyChord c;
+        if (!chordFromText(stored, &c)) {
+            SDL_Log("settings: %s = '%s' is not a key combination, using the default", key.c_str(), stored.c_str());
+            continue;
+        }
+        binds.chord[i] = c;
+    }
+    if (settingsGet("shortcut.tool_wire", "\x01") == "\x01") {
+        for (int i = 0; i < kActionCount; i++) {
+            if (i != (int)Action::ToolWire && binds.chord[i] == binds.chord[(int)Action::ToolWire]) {
+                binds.chord[(int)Action::ToolWire] = {};
+                break;
+            }
+        }
+    }
+    static const char* slots[kMouseSlots] = {"mouse.middle", "mouse.right", "mouse.space_left"};
+    for (int i = 0; i < kMouseSlots; i++) {
+        MouseRole r;
+        if (mouseRoleFromId(settingsGet(slots[i], ""), &r)) binds.mouse[i] = r;
+    }
+}
+
+void App::saveBindings() {
+    for (int i = 0; i < kActionCount; i++) {
+        std::string key = std::string("shortcut.") + actionId((Action)i);
+        settingsSet(key.c_str(), chordToToken(binds.chord[i]));
+    }
+    static const char* slots[kMouseSlots] = {"mouse.middle", "mouse.right", "mouse.space_left"};
+    for (int i = 0; i < kMouseSlots; i++) settingsSet(slots[i], mouseRoleId(binds.mouse[i]));
+}
+
+void App::applyBinding(Action a, const KeyChord& c, int conflictAction) {
+    if (conflictAction >= 0 && conflictAction < kActionCount && conflictAction != (int)a) binds.chord[conflictAction] = KeyChord();
+    binds.chord[(int)a] = c;
+    saveBindings();
+}
+
+// Runs one table action. An action that does not apply is a no-op.
+void App::runAction(Action a) {
+    if (readOnly && a != Action::Copy && a != Action::ViewBB && a != Action::ViewSCH && a != Action::ViewPCB) return;
+    if (view == SCH && tool == TOOL_WIRE && annoDrawing && a != Action::ToolWire) cancelAnnoTool();
+    switch (a) {
+        case Action::Undo: undo(); break;
+        case Action::Redo: redo(); break;
+        case Action::Delete: deleteSelection(); break;
+        case Action::Copy: copySelection(false); break;
+        case Action::Paste: paste(); break;
+        case Action::Rotate: rotateSelection(in.shift() ? -1 : 1); break;
+        case Action::Flip: flipSelection(); break;
+        case Action::AddBend: addBendAtPointer(); break;
+        case Action::ViewBB: setView(BB); break;
+        case Action::ViewSCH: setView(SCH); break;
+        case Action::ViewPCB: setView(PCB); break;
+        case Action::ToolSelect:
+            if (tool != TOOL_SELECT) cancelAnnoTool();
+            else { selParts.clear(); selWires.clear(); selNotes.clear(); selAnnos.clear(); }
+            break;
+        case Action::ToolWire: setTool(TOOL_WIRE); break;
+        case Action::ToolShape: cycleShapeTool(); break;
+        case Action::ToolText: setTool(TOOL_TEXT); break;
+        case Action::Save: in.shift() ? saveAs() : save(); break;
+        case Action::kCount: break;
+    }
+}
+
+// Adds a bend point where the pointer is, on the wire segment under it.
+void App::addBendAtPointer() {
+    if (readOnly || !rCanvas.contains(in.mouse)) return;
+    Hit h = hitTest(in.mouse);
+    if (h.kind == Hit::WIRE_SEG) insertBendAt(h, toWorld(in.mouse));
 }
 
 // ---------------------------------------------------------------------------
@@ -555,16 +774,17 @@ void App::showShortcuts() {
 // ---------------------------------------------------------------------------
 
 void App::deleteSelection() {
-    if (selParts.empty() && selWires.empty() && selNotes.empty()) return;
+    if (selParts.empty() && selWires.empty() && selNotes.empty() && selAnnos.empty()) return;
     std::set<int> keep;
     for (int id : selParts) if (auto* p = doc.part(id)) if (p->locked) keep.insert(id);
-    if (!keep.empty()) ui.toast(std::to_string(keep.size()) + (keep.size() == 1 ? " locked part was" : " locked parts were") + " kept — unlock in the Layers panel to delete.");
-    if (keep.size() == selParts.size() && selWires.empty() && selNotes.empty()) return;
+    if (!keep.empty()) ui.toast(pluralText("{0} locked part was kept. Unlock it in the Stack panel to delete it.", "{0} locked parts were kept. Unlock them in the Stack panel to delete them.", (long long)keep.size()));
+    if (keep.size() == selParts.size() && selWires.empty() && selNotes.empty() && selAnnos.empty()) return;
     checkpoint();
     for (int id : selWires) doc.removeWire(id);
     for (int id : selNotes) doc.removeNote(id);
+    for (int id : selAnnos) doc.removeAnno(id);
     for (int id : selParts) if (!keep.count(id)) doc.removePart(id);
-    selParts = keep; selWires.clear(); selNotes.clear();
+    selParts = keep; selWires.clear(); selNotes.clear(); selAnnos.clear();
     changed();
 }
 
@@ -607,7 +827,7 @@ void App::flipSelection() {
 }
 
 void App::copySelection(bool cut) {
-    if (selParts.empty() && selWires.empty() && selNotes.empty()) return;
+    if (selParts.empty() && selWires.empty() && selNotes.empty() && selAnnos.empty()) return;
     Document clip;
     clip.title = "clipboard";
     for (auto& p : doc.parts) if (selParts.count(p.id)) clip.parts.push_back(p);
@@ -620,10 +840,19 @@ void App::copySelection(bool cut) {
         }
     }
     for (auto& n : doc.notes) if (selNotes.count(n.id)) clip.notes.push_back(n);
+    for (auto& a : doc.annos) if (selAnnos.count(a.id)) clip.annos.push_back(a);
+    // …and the pictures those annotations refer to, or a paste elsewhere would show empty
+    // frames. The store is content addressed, so copying a picture twice costs one entry.
+    for (auto& a : clip.annos)
+        if (!a.image.empty())
+            if (const ImageBlob* b = doc.image(a.image)) clip.images.emplace(a.image, *b);
     clip.nextId = doc.nextId;
-    SDL_SetClipboardText(clip.serialize(false).c_str());
+    // Pictures travel with the markup that refers to them. The clipboard asks for the
+    // bytes without the rest of the full form (no timestamp, no part library); on paste
+    // they are merged back into the content-addressed store.
+    SDL_SetClipboardText(clip.toJson(false, true).dump(-1).c_str());
     if (cut) deleteSelection();
-    else ui.toast("Copied " + std::to_string(clip.parts.size() + clip.wires.size() + clip.notes.size()) + " item(s)");
+    else ui.toast(pluralText("Copied {0} item", "Copied {0} items", (long long)(clip.parts.size() + clip.wires.size() + clip.notes.size() + clip.annos.size())));
 }
 
 void App::paste() {
@@ -632,14 +861,29 @@ void App::paste() {
     SDL_free(t);
     Document clip;
     std::string err;
-    if (text.empty() || !clip.deserialize(text, &err)) { ui.toast("Nothing to paste"); return; }
+    if (text.empty() || !clip.deserialize(text, &err)) {
+        // Not our clipboard JSON: a copied picture (a screenshot, an image from a browser),
+        // then a copied path to a picture file. Our own JSON goes first, so copying markup
+        // in this app and pasting it never turns into a picture by accident.
+        if (pasteClipboardImage()) return;
+        if (text.find('\n') == std::string::npos && isImagePath(text) && SDL_GetPathInfo(text.c_str(), nullptr)) {
+            insertImageFile(text);
+            return;
+        }
+        ui.toast(std::string("Nothing to paste"));
+        return;
+    }
     checkpoint();
+    // The pictures the pasted markup refers to: the store is content addressed, so
+    // adding them is idempotent and undo/redo keeps them (see Document::fromJson).
+    for (auto& kv : clip.images) doc.images.emplace(kv.first, kv.second);
     std::map<int, int> idMap;
-    selParts.clear(); selWires.clear(); selNotes.clear();
+    selParts.clear(); selWires.clear(); selNotes.clear(); selAnnos.clear();
     Vec2 off(200, 200);
     for (auto& p : clip.parts) {
         PartInst n = p;
         n.id = doc.newId();
+        n.group = 0;  // a pasted copy starts on its own level
         idMap[p.id] = n.id;
         for (auto& pl : n.place) pl.pos += off;
         // keep labels unique
@@ -666,8 +910,16 @@ void App::paste() {
         Note n = nt;
         n.id = doc.newId();
         n.pos += off;
+        n.hidden = false;  // a pasted note is visible again, like a pasted part leaves its group
         doc.notes.push_back(n);
         selNotes.insert(n.id);
+    }
+    for (auto& at : clip.annos) {
+        Anno a = at;
+        a.id = doc.newId();
+        annoTranslate(a, off);
+        doc.annos.push_back(a);
+        if (a.view == view) selAnnos.insert(a.id);
     }
     doc.syncWireEnds();
     changed();
@@ -683,10 +935,11 @@ void App::duplicate() {
 }
 
 void App::selectAll() {
-    selParts.clear(); selWires.clear(); selNotes.clear();
+    selParts.clear(); selWires.clear(); selNotes.clear(); selAnnos.clear();
     for (auto& p : doc.parts) if (p.inView(view)) selParts.insert(p.id);
     for (auto& w : doc.wires) if (w.view == view) selWires.insert(w.id);
-    for (auto& n : doc.notes) if (n.view == view) selNotes.insert(n.id);
+    for (auto& n : doc.notes) if (n.view == view && !n.hidden) selNotes.insert(n.id);
+    for (auto& a : doc.annos) if (a.view == view && !a.hidden) selAnnos.insert(a.id);
 }
 
 void App::addPart(const LibEntry& e, Vec2 world) {
@@ -715,7 +968,7 @@ void App::addPart(const LibEntry& e, Vec2 world) {
         snapPart(p, v, gridSize(v));
     }
     selParts = {p.id};
-    selWires.clear(); selNotes.clear();
+    selWires.clear(); selNotes.clear(); selAnnos.clear();
     changed();
 }
 
@@ -734,13 +987,167 @@ void App::addNote() {
     if (compact) drawerInspector = true;
 }
 
-void App::setPartProp(int partId, const std::string& key, const std::string& value) {
-    PartInst* p = doc.part(partId);
-    if (!p || p->prop(key) == value) return;
+// A new annotation in the middle of the canvas, ready to be moved or resized.
+void App::addAnno(AnnoKind kind) {
     checkpoint();
-    p->props[key] = value;
+    Anno a;
+    a.id = doc.newId();
+    a.view = view;
+    a.kind = kind;
+    Vec2 ctr = toWorld(rCanvas.center());
+    switch (kind) {
+        case AnnoKind::Rect:
+            a.a = ctr - Vec2(900, 600);
+            a.b = ctr + Vec2(900, 600);
+            break;
+        case AnnoKind::Line:
+            a.a = ctr - Vec2(1200, 0);
+            a.b = ctr + Vec2(1200, 0);
+            break;
+        case AnnoKind::Circle:
+            a.a = ctr;
+            a.b = ctr + Vec2(800, 0);
+            break;
+        case AnnoKind::Text:
+            a.a = ctr - Vec2(900, 300);
+            a.b = Vec2(1800, 0);
+            annoSetText(a, std::string("Double-click to edit this annotation"));
+            break;
+        case AnnoKind::Image:  // pictures come from insertImageFile, not here
+            break;
+    }
+    doc.annos.push_back(a);
+    selParts.clear(); selWires.clear(); selNotes.clear();
+    selAnnos = {a.id};
+    changed();
+    if (compact) drawerInspector = true;
+}
+
+// ---------------------------------------------------------------------------
+// Pictures: insert, paste, drop (formats and limits live in image.h)
+// ---------------------------------------------------------------------------
+
+Anno* App::addImageAnno(const ImageBlob& blob) {
+    if (readOnly || blob.bytes.empty() || blob.w <= 0 || blob.h <= 0) return nullptr;
+    // The natural size in world units, then capped to about 60% of what is on screen:
+    // a screenshot or a phone photo lands as something that can be worked with.
+    constexpr float kWorldPerPx = 12.f;  // a 96 dpi picture at the app's scale
+    Vec2 size((float)blob.w * kWorldPerPx, (float)blob.h * kWorldPerPx);
+    const float z = std::max(cam[view].zoom, 1e-6f);
+    const float maxW = std::max(240.f, rCanvas.w * 0.6f / z), maxH = std::max(160.f, rCanvas.h * 0.6f / z);
+    const float k = std::min(1.f, std::min(maxW / size.x, maxH / size.y));
+    size = size * k;
+    Anno a;
+    a.id = doc.newId();
+    a.view = view;
+    a.kind = AnnoKind::Image;
+    a.image = doc.addImage(blob);  // content addressed: the same file placed twice is one copy
+    a.b = size;
+    a.a = toWorld(rCanvas.center()) - size / 2;
+    a.stroke = annoPalette()[0];
+    a.dashed = false;  // a picture is frameless by default; the border is opt-in
+    a.framed = false;
+    checkpoint();
+    doc.annos.push_back(a);
+    selParts.clear();
+    selWires.clear();
+    selNotes.clear();
+    selAnnos = {a.id};
+    changed();
+    if (compact) drawerInspector = true;
+    return doc.anno(a.id);
+}
+
+bool App::insertImageBytes(const std::string& bytes, const std::string& name) {
+    if (readOnly) return false;
+    ImageBlob blob;
+    std::string err, note;
+    if (!imageImport(bytes, name, &blob, &err, &note)) {
+        ui.toast(fillText("The picture could not be imported: {0}", {err}), 6);
+        return false;
+    }
+    if (!addImageAnno(blob)) return false;
+    if (!note.empty()) ui.toast(fillText("The picture was scaled down: {0}", {note}), 5);
+    return true;
+}
+
+bool App::insertImageFile(const std::string& path) {
+    size_t size = 0;
+    void* data = SDL_LoadFile(path.c_str(), &size);
+    if (!data) {
+        ui.toast(fillText("The file could not be read: {0}", {SDL_GetError()}), 6);
+        return false;
+    }
+    std::string bytes((const char*)data, size);
+    SDL_free(data);
+    return insertImageBytes(bytes, path);
+}
+
+void App::insertImageDialog() {
+#ifdef __EMSCRIPTEN__
+    webPickImage();
+    return;
+#endif
+    const SDL_DialogFileFilter f[] = {{"Pictures", "png;jpg;jpeg;gif;bmp;webp;svg;tga"}};
+    auto* ctx = new DialogCtx{this, [this](const std::string& p) { insertImageFile(p); }, nullptr};
+    SDL_ShowOpenFileDialog(dialogCallback, ctx, win, f, 1, documentsDir().c_str(), false);
+}
+
+// Ctrl+V with a picture on the system clipboard: the same import path the menu and a
+// dropped file use. Windows (and most desktops) hand bitmaps over as image/bmp.
+bool App::pasteClipboardImage() {
+    static const char* kMimes[] = {"image/png", "image/webp", "image/jpeg", "image/svg+xml", "image/bmp"};
+    for (const char* mime : kMimes) {
+        if (!SDL_HasClipboardData(mime)) continue;
+        size_t len = 0;
+        void* data = SDL_GetClipboardData(mime, &len);
+        if (!data) continue;
+        std::string bytes((const char*)data, len);
+        SDL_free(data);
+        if (bytes.empty()) continue;
+        return insertImageBytes(bytes, mime);
+    }
+    return false;
+}
+
+void App::setImageRotation(const std::set<int>& ids, float degrees) {
+    float deg = std::fmod(degrees, 360.f);
+    if (deg <= -180.f) deg += 360.f;
+    if (deg > 180.f) deg -= 360.f;
+    std::vector<Anno*> targets;
+    for (int id : ids) {
+        Anno* a = doc.anno(id);
+        if (a && a->kind == AnnoKind::Image && std::fabs(a->rotation - deg) > 0.001f) targets.push_back(a);
+    }
+    if (targets.empty()) return;
+    checkpoint();
+    for (Anno* a : targets) a->rotation = deg;
+    changed();
+}
+
+void App::setPartProp(int partId, const std::string& key, const std::string& value) {
+    setPartProps(partId, Props{{key, value}});
+}
+
+void App::setPartProps(int partId, const Props& values) {
+    PartInst* p = doc.part(partId);
+    if (!p) return;
+    Props wanted = values;
+    // "4k7" and "R47" are resistances, not "4 kilo" and "R47": store the canonical text
+    // so the simulator, the BOM and the printed marking all read the same number.
+    auto r = wanted.find("resistance");
+    if (r != wanted.end() && p->type == "resistor") {
+ double ohms = cc::parseResistance(r->second, -1);
+        if (ohms >= 0) r->second = cc::formatOhms(ohms);
+    }
+    bool differs = false;
+    for (auto& kv : wanted) differs = differs || p->prop(kv.first) != kv.second;
+    if (!differs) return;
+    checkpoint();
+    Props before = p->props;
+    for (auto& kv : wanted) p->props[kv.first] = kv.second;
     p->refresh();
-    if (!p->def) { p->props.erase(key); p->refresh(); }
+    if (!p->def) { p->props = before; p->refresh(); }
     doc.syncWireEnds();
     changed();
 }
@@ -824,53 +1231,84 @@ void App::toggleSim() {
 void App::setView(int v) {
     if (v == view) return;
     if (drag == DRAG_ROUTE) cancelRoute();
+    cancelAnnoTool();
     view = v;
     ui.clearFocus();
     ui.closeMenus();
 }
 
 void App::handleShortcuts() {
+    if (readOnly || ui.editingText() || ui.blocking()) {
+        spaceRotatePending = false;
+        return;
+    }
+    if (in.pressed || in.down || in.middleDown || in.rightDown || drag != DRAG_NONE) spaceRotatePending = false;
+    if (spaceRotatePending && !spaceDown) {
+        spaceRotatePending = false;
+        if (view == SCH && tool == TOOL_SELECT) rotateSelection(spaceRotateDirection);
+    }
     bool c = in.cmd(), sh = in.shift();
+    // Keys that mean something else right now come before the rebindable table:
+    // a wire being routed, wire colours, and copy / select-all in the AI chat.
     for (auto k : in.keys) {
-        if (drag == DRAG_ROUTE) {  // keys while a wire is being routed
-            if (c) cancelRoute();  // undo, save, … act on the design without the half-drawn wire
-            else if (k == SDLK_ESCAPE) { cancelRoute(); continue; }
-            else if (k == SDLK_BACKSPACE || k == SDLK_DELETE) {
+        if (drag == DRAG_ROUTE) {
+            if (c) { cancelRoute(); break; }  // undo, save, … act on the design without the half-drawn wire
+            if (k == SDLK_ESCAPE) { cancelRoute(); return; }
+            if (k == SDLK_BACKSPACE || k == SDLK_DELETE) {
                 if (routePts.size() > 1) { routePts.pop_back(); updateRoute(); }
                 else cancelRoute();
-                continue;
-            } else if (k == SDLK_RETURN || k == SDLK_KP_ENTER) { finishRoute(wireTargetPart >= 0); continue; }
-            else if (k >= SDLK_0 && k <= SDLK_9) { if (view == BB) setWireColorKey((int)(k - SDLK_0)); continue; }
-            else if (k == SDLK_R || k == SDLK_F || k == SDLK_T || k == SDLK_LEFT || k == SDLK_RIGHT || k == SDLK_UP || k == SDLK_DOWN) continue;
+                return;
+            }
+            if (k == SDLK_RETURN || k == SDLK_KP_ENTER) { finishRoute(wireTargetPart >= 0); return; }
+            if (k >= SDLK_0 && k <= SDLK_9) { if (view == BB) setWireColorKey((int)(k - SDLK_0)); return; }
+            if (k == SDLK_R || k == SDLK_F || k == SDLK_T || k == SDLK_LEFT || k == SDLK_RIGHT || k == SDLK_UP || k == SDLK_DOWN) return;
         }
-        if (!c && view == BB && k >= SDLK_0 && k <= SDLK_9 && !selWires.empty() && selParts.empty() && selNotes.empty()) {
+        if (!c && view == BB && k >= SDLK_0 && k <= SDLK_9 && !selWires.empty() && selParts.empty() && selNotes.empty() && selAnnos.empty()) {
             setWireColorKey((int)(k - SDLK_0));  // 0 black, 1 brown, 2 red … 9 white
-            continue;
+            return;
         }
+        if (c && k == SDLK_C && !aiSelText.empty()) { SDL_SetClipboardText(aiSelText.c_str()); ui.toast("Copied"); return; }
+        if (c && k == SDLK_A && aiListRect.w > 0 && aiListRect.contains(in.mouse)) { aiSelAllReq = true; return; }  // the chat under the pointer
+    }
+    // The rebindable table, and an action it handles ends the frame's keyboard work.
+    // Unbinding an action therefore really disables it: the keys that belong to the
+    // table are gone from the fallback switch below.
+    int act = actionFor(binds, in);
+    if (act >= 0) {
+        spaceRotatePending = false;
+        runAction((Action)act);
+        return;
+    }
+    // Schematic: a tap on Space rotates the selection (Space+drag still pans).
+    if (view == SCH && tool == TOOL_SELECT && !selParts.empty() && in.key(SDLK_SPACE) &&
+        !c && !(in.mods & SDL_KMOD_ALT) && !in.down && !in.pressed && drag == DRAG_NONE &&
+        binds.chord[(int)Action::Rotate] == defaultBindings().chord[(int)Action::Rotate]) {
+        bool canRotate = false;
+        for (int id : selParts) {
+            const PartInst* part = doc.part(id);
+            if (part && part->inView(view) && !part->def->isBoard && !part->locked) canRotate = true;
+        }
+        if (canRotate) {
+            spaceRotatePending = true;
+            spaceRotateDirection = sh ? -1 : 1;
+            if (!spaceDown) {
+                spaceRotatePending = false;
+                rotateSelection(spaceRotateDirection);
+            }
+        }
+        return;
+    }
+    for (auto k : in.keys) {
         if (c) {
             switch (k) {
-                case SDLK_Z: sh ? redo() : undo(); break;
-                case SDLK_Y: redo(); break;
-                case SDLK_S: sh ? saveAs() : save(); break;
+                case SDLK_Y: redo(); break;  // Ctrl+Y is a second redo, as in most editors
                 case SDLK_O: openDialog(); break;
                 case SDLK_N: newDoc(); break;
                 case SDLK_H: if (sh) openHistory(); break;
                 case SDLK_K: if (sh) openCommitSheet(); break;
-                case SDLK_C:
-                    if (!aiSelText.empty()) { SDL_SetClipboardText(aiSelText.c_str()); ui.toast("Copied"); }
-                    else copySelection(false);
-                    break;
                 case SDLK_X: copySelection(true); break;
-                case SDLK_V: paste(); break;
                 case SDLK_D: duplicate(); break;
-                case SDLK_A:
-                    if (aiListRect.w > 0 && aiListRect.contains(in.mouse)) aiSelAllReq = true;  // select the chat under the pointer
-                    else selectAll();
-                    break;
-                case SDLK_R: rotateSelection(sh ? -1 : 1); break;
-                case SDLK_1: setView(BB); break;
-                case SDLK_2: setView(SCH); break;
-                case SDLK_3: setView(PCB); break;
+                case SDLK_A: selectAll(); break;
                 case SDLK_0: fitView(view, rCanvas); break;
                 case SDLK_EQUALS: case SDLK_PLUS: zoomAt(1.25f, rCanvas.center()); break;
                 case SDLK_MINUS: zoomAt(0.8f, rCanvas.center()); break;
@@ -879,18 +1317,12 @@ void App::handleShortcuts() {
             continue;
         }
         switch (k) {
-            case SDLK_DELETE: case SDLK_BACKSPACE: deleteSelection(); break;
-            case SDLK_R: rotateSelection(sh ? -1 : 1); break;
-            case SDLK_F: flipSelection(); break;
             case SDLK_T: tidyCommand(); break;
             case SDLK_EQUALS: case SDLK_PLUS: case SDLK_KP_PLUS: zoomAt(1.25f, rCanvas.center()); break;
             case SDLK_MINUS: case SDLK_KP_MINUS: zoomAt(0.8f, rCanvas.center()); break;
             case SDLK_0: fitView(view, rCanvas); break;
-            case SDLK_ESCAPE:
-                if (drag == DRAG_NONE) { selParts.clear(); selWires.clear(); selNotes.clear(); }
-                break;
             case SDLK_LEFT: case SDLK_RIGHT: case SDLK_UP: case SDLK_DOWN: {
-                if (selParts.empty() && selWires.empty() && selNotes.empty()) break;
+                if (selParts.empty() && selWires.empty() && selNotes.empty() && selAnnos.empty()) break;
                 float step = gridSize(view) * (sh ? 10 : 1);
                 Vec2 d = k == SDLK_LEFT ? Vec2(-step, 0) : k == SDLK_RIGHT ? Vec2(step, 0) : k == SDLK_UP ? Vec2(0, -step) : Vec2(0, step);
                 checkpoint();
@@ -900,6 +1332,7 @@ void App::handleShortcuts() {
                     if (!endAttached) w->pts[i] += d;
                 }
                 for (int id : selNotes) if (auto* n = doc.note(id)) n->pos += d;
+                for (int id : selAnnos) if (auto* an = doc.anno(id)) annoTranslate(*an, d);
                 doc.syncWireEnds();
                 changed();
                 break;
@@ -914,8 +1347,13 @@ void App::handleShortcuts() {
 // ---------------------------------------------------------------------------
 
 SDL_AppResult App::event(const SDL_Event& e) {
+    if (ui.editingText() || ui.blocking() || readOnly || e.type == SDL_EVENT_WINDOW_FOCUS_LOST ||
+        e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_FINGER_DOWN) spaceRotatePending = false;
     float density = win ? SDL_GetWindowPixelDensity(win) : 1.f;
     switch (e.type) {
+        case SDL_EVENT_WINDOW_FOCUS_GAINED:
+            noteAgentFocus();  // several windows open: MCP attaches to the one being used
+            break;
         case SDL_EVENT_QUIT:
             if (dirty() && !quitNow) {
                 confirmDiscard([this]() { quitNow = true; });
@@ -942,17 +1380,21 @@ SDL_AppResult App::event(const SDL_Event& e) {
             in.mouse = Vec2(e.button.x, e.button.y) * density;
             in.touch = e.button.which == SDL_TOUCH_MOUSEID;
             if (e.button.button == SDL_BUTTON_LEFT) {
+                ++in.pressSerial;
                 in.down = true;
                 in.pressed = true;
                 in.pressPos = in.mouse;
                 in.pressTime = SDL_GetTicks();
                 in.doubleClick = e.button.clicks >= 2;
             } else if (e.button.button == SDL_BUTTON_RIGHT) {
+                ++in.pressSerial;
                 in.rightPressed = true;
                 in.rightDown = true;
                 in.pressPos = in.mouse;
             } else if (e.button.button == SDL_BUTTON_MIDDLE) {
+                ++in.pressSerial;
                 in.middleDown = true;
+                in.middlePressed = true;
                 in.pressPos = in.mouse;
             }
             break;
@@ -1005,7 +1447,7 @@ SDL_AppResult App::event(const SDL_Event& e) {
             in.text += e.text.text;
             break;
         case SDL_EVENT_KEY_DOWN:
-            in.keys.push_back(e.key.key);
+            if (e.key.key != SDLK_SPACE || !e.key.repeat) in.keys.push_back(e.key.key);
             in.mods = e.key.mod;
             if (e.key.key == SDLK_SPACE && !ui.editingText()) spaceDown = true;
             if (e.key.key == SDLK_AC_BACK) {  // Android back button
@@ -1023,7 +1465,7 @@ SDL_AppResult App::event(const SDL_Event& e) {
                 if (endsWith(path, ".dezpart") || endsWith(path, ".fzpz") || endsWith(path, ".fzp")) {
                     fritzingAsLook = false;  // dropped: ask what to do with it
                     loadFile(path);
-                }
+                } else if (isImagePath(path)) insertImageFile(path);  // a picture lands on the canvas
                 else confirmDiscard([this, path]() { loadFile(path); });
             });
             break;

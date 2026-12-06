@@ -1,8 +1,10 @@
 // Canvas: rendering of the breadboard / schematic / PCB views and all pointer
 // interaction (select, move, wire, bend, pan, pinch-zoom, rubber band).
+#include <algorithm>
 #include <cmath>
 
 #include "app.h"
+#include "uitext.h"
 
 namespace {
 const uint32_t kBgBB = rgba(246, 246, 244), kBgSCH = rgba(255, 255, 255), kBgPCB = rgba(70, 76, 84);
@@ -19,7 +21,9 @@ Rect worldExtent(const Document& doc, int v, bool* any) {
     auto add = [&](Rect r) { b = *any ? b.united(r) : r; *any = true; };
     for (auto& p : doc.parts) if (p.inView(v)) add(p.worldBounds(v));
     for (auto& w : doc.wires) if (w.view == v) for (auto& pt : w.pts) add(Rect(pt.x, pt.y, 0, 0));
-    for (auto& n : doc.notes) if (n.view == v) add(Rect(n.pos.x, n.pos.y, n.size.x, n.size.y));
+    for (auto& n : doc.notes) if (n.view == v && !n.hidden) add(Rect(n.pos.x, n.pos.y, n.size.x, n.size.y));
+    // Markup counts as content: fitting the view must not clip an annotation away.
+    for (auto& a : doc.annos) if (a.view == v && !a.hidden) add(annoBounds(a));
     return b;
 }
 }  // namespace
@@ -278,85 +282,354 @@ void App::setWireColorKey(int digit) {
     ui.toast(std::string("Wire colour: ") + name, 1.2f);
 }
 
-Hit App::hitTest(Vec2 s) {
-    Hit h;
-    Vec2 w = toWorld(s);
-    float z = cam[view].zoom;
-    float tol = (in.touch ? 14.f : 7.f) * ui.s / z;
-    // wire ends and bend points
-    for (int i = (int)doc.wires.size() - 1; i >= 0; i--) {
-        const Wire& wr = doc.wires[(size_t)i];
+float App::hitRadius(int v, float visualHalfWorld) const {
+    // A thin line has to stay grabbable when the view is zoomed out, and a thick
+    // trace should be grabbable across its whole width. The radius follows the drawn
+    // width but stays close to the pixel minimum, so a wide cable never swallows the
+    // part drawn next to it. Copper is real, so on the PCB the width counts.
+    float z = std::max(cam[v].zoom, 1e-6f);
+    float minPx = (in.touch ? 14.f : 6.f) * ui.s;
+    float capPx = minPx * (v == PCB ? 8.f : 1.3f);
+    return std::clamp(visualHalfWorld * z, minPx, capPx) / z;
+}
+
+float App::wireJoinTol(int v) const {
+    // Half a grid step of the view: two wire points closer than this are one node.
+    return v == PCB ? 4.f : v == SCH ? 6.f : 10.f;
+}
+
+// Collects everything under the pointer instead of returning the first match.
+//
+// The old order (pins before wire segments) let a part swallow every wire crossing
+// it: the pin radius is a comfortable 35 mils, the wire only a few pixels. Each
+// candidate now carries the layer it belongs to and how far it is from the pointer
+// on screen, so a wire crossing a part wins in the middle of the wire and the part
+// wins everywhere else.
+//
+// Priorities (small wins): 0 selection handle, 1 wire end, 2 wire bend, 3 wire
+// segment, 4 pin, 5 part body, 6 annotation, 7 note, 10 ratsnest line.
+//
+// Boards and breadboards are drawn under the notes and the markup (see the drawing
+// code), so where an annotation or a note is hit, the holes and the body of a board
+// under it drop to 8 and 9: otherwise a text label placed on a breadboard could never
+// be clicked, the breadboard would always win.
+void App::collectHits(Vec2 s, std::vector<HitCand>& out) {
+    out.clear();
+    const Vec2 w = toWorld(s);
+    const float z = std::max(cam[view].zoom, 1e-6f);
+    auto push = [&out](const Hit& h, int prio, float dPx, int rank = 0) {
+        HitCand c;
+        c.h = h;
+        c.prio = prio;
+        c.rank = rank;
+        c.d = dPx;
+        out.push_back(c);
+    };
+    // Stack ranks for the breadboard/schematic interleaving: slot k decorations sit between
+    // level k-1 and level k, so a note/annotation can be clicked above a component. The PCB
+    // keeps its fixed bands (markup under the board), hence no ranks there.
+    std::map<int, int> levelRank;
+    const int slots = doc.levelCount(view);
+    auto decoRank = [&](int layer, bool anno) { return 4 * std::clamp(layer, 0, slots) + (anno ? 1 : 0); };
+    if (view != PCB) {
+        int level = 0, gid = 0;
+        bool open = false;
+        for (auto& p : doc.parts) {
+            if (!p.inView(view) || !p.def || p.def->isBoard || p.def->isBreadboard) continue;
+            if (!(p.group > 0 && open && p.group == gid)) { level++; gid = p.group; open = p.group > 0; }
+            levelRank[p.id] = 4 * (level - 1) + 2;
+        }
+    }
+
+    // 0 — handles of the current selection: note corner, annotation resize point
+    if (layerShown(view, LY_NOTES)) {
+        for (auto& n : doc.notes) {
+            if (n.view != view || n.hidden) continue;
+            Vec2 corner = n.pos + n.size;
+            float tol = hitRadius(view, 0) * 1.5f;
+            if (dist(corner, w) <= tol) {
+                Hit h;
+                h.kind = Hit::NOTE_CORNER;
+                h.note = n.id;
+                push(h, 0, dist(corner, w) * z);
+            }
+        }
+    }
+    if (layerShown(view, LY_ANNO)) {
+        for (auto& a : doc.annos) {
+            if (a.view != view || a.hidden) continue;
+            if (!selAnnos.count(a.id)) continue;  // grab the shape first, then its handles
+            // A picture has one extra handle: the rotation grip above its top edge.
+            if (a.kind == AnnoKind::Image) {
+                Vec2 rot = annoRotateHandleAt(a, kRotateHandlePx * ui.s / z);
+                float rtol = hitRadius(view, 0) * 1.2f;
+                if (dist(rot, w) <= rtol) {
+                    Hit h;
+                    h.kind = Hit::ANNO_HANDLE;
+                    h.anno = a.id;
+                    h.index = kAnnoRotateHandle;
+                    push(h, 0, dist(rot, w) * z);
+                    continue;
+                }
+            }
+            int idx = -1;
+            float tol = hitRadius(view, 0) * 1.2f;
+            if (annoHitHandle(a, w, tol, &idx)) {
+                Hit h;
+                h.kind = Hit::ANNO_HANDLE;
+                h.anno = a.id;
+                h.index = idx;
+                push(h, 0, dist(annoHandleAt(a, idx), w) * z);
+            }
+        }
+    }
+
+    // 1..3 — wires: ends, bend points, segments
+    for (auto& wr : doc.wires) {
         if (wr.view != view || !wireShown(wr)) continue;
-        float r = std::max(tol, view == PCB ? wr.width / 2 : 18.f);
+        float endR = hitRadius(view, view == PCB ? wr.width / 2 : 18.f);
         for (int e = 0; e < 2; e++) {
-            Vec2 p = e == 0 ? wr.pts.front() : wr.pts.back();
-            if (dist(p, w) <= r) {
-                // an end sitting on a pin: only grab it if the wire is selected or the end is free
-                bool attached = wr.ends[e].attached();
-                if (!attached || selWires.count(wr.id)) { h.kind = Hit::WIRE_END; h.wire = wr.id; h.index = e; return h; }
-            }
+            Vec2 pt = e == 0 ? wr.pts.front() : wr.pts.back();
+            float d = dist(pt, w);
+            if (d > endR) continue;
+            // An end sitting on a pin is only grabbable when the wire is selected,
+            // otherwise pressing there means "use this pin".
+            if (wr.ends[e].attached() && !selWires.count(wr.id)) continue;
+            Hit h;
+            h.kind = Hit::WIRE_END;
+            h.wire = wr.id;
+            h.index = e;
+            push(h, 1, d * z);
         }
-        for (size_t k = 1; k + 1 < wr.pts.size(); k++)
-            if (dist(wr.pts[k], w) <= r) { h.kind = Hit::WIRE_BEND; h.wire = wr.id; h.index = (int)k; return h; }
+        for (size_t k = 1; k + 1 < wr.pts.size(); k++) {
+            float d = dist(wr.pts[k], w);
+            if (d > endR) continue;
+            Hit h;
+            h.kind = Hit::WIRE_BEND;
+            h.wire = wr.id;
+            h.index = (int)k;
+            push(h, 2, d * z);
+        }
+        float segR = hitRadius(view, (view == PCB ? wr.width : view == BB ? 30.f : 12.f) / 2);
+        for (size_t k = 0; k + 1 < wr.pts.size(); k++) {
+            float d = distPointSeg(w, wr.pts[k], wr.pts[k + 1]);
+            if (d > segR) continue;
+            Hit h;
+            h.kind = Hit::WIRE_SEG;
+            h.wire = wr.id;
+            h.index = (int)k;
+            push(h, 3, d * z);
+        }
     }
-    int part, pin;
+
+    // 4 — pins (pinAt is left exactly as it was: snapping must not get pickier)
+    int part = -1, pin = -1;
     if (pinAt(s, part, pin, -1, -1)) {
-        // a free wire end on this pin? prefer the wire end so it can be moved
-        for (auto& wr : doc.wires) {
-            if (wr.view != view) continue;
-            for (int e = 0; e < 2; e++)
-                if (wr.ends[e].part == part && wr.ends[e].pin == pin && selWires.count(wr.id)) { h.kind = Hit::WIRE_END; h.wire = wr.id; h.index = e; return h; }
-        }
-        // On touch the enlarged pin radius covers most of a small part, so a drag would always start a
-        // wire. Inside a part's body: a selected part moves; otherwise only a press right on a pin wires.
-        if (in.touch) {
-            for (int i = (int)doc.parts.size() - 1; i >= 0; i--) {
-                const PartInst& p = doc.parts[(size_t)i];
-                if (!partShown(p, view) || p.def->isBreadboard || p.def->isBoard || !p.worldBounds(view).contains(w)) continue;
-                bool onPin = part == p.id && dist(p.pinPos(pin, view), w) <= std::max(pinRadius(p, pin, view), 6 * ui.s / z);
-                if (selParts.count(p.id) || !onPin) { h.kind = Hit::PART; h.part = p.id; return h; }
-                break;
+        const PartInst* p = doc.part(part);
+        if (p) {
+            bool onPin = dist(p->pinPos(pin, view), w) <= std::max(pinRadius(*p, pin, view), hitRadius(view, 0));
+            // On touch the enlarged pin radius covers most of a small part, so a drag
+            // there would always start a wire: inside the body, the part is meant.
+            if (in.touch && !p->def->isBreadboard && !p->def->isBoard && p->worldBounds(view).contains(w) &&
+                (selParts.count(p->id) || !onPin)) {
+                Hit h;
+                h.kind = Hit::PART;
+                h.part = p->id;
+                push(h, 5, 0.f, levelRank.count(p->id) ? levelRank[p->id] : 0);
+            } else {
+                Hit h;
+                h.kind = Hit::PIN;
+                h.part = part;
+                h.pin = pin;
+                push(h, 4, dist(p->pinPos(pin, view), w) * z);
             }
         }
-        h.kind = Hit::PIN; h.part = part; h.pin = pin;
-        return h;
     }
-    for (int i = (int)doc.wires.size() - 1; i >= 0; i--) {
-        const Wire& wr = doc.wires[(size_t)i];
-        if (wr.view != view || !wireShown(wr)) continue;
-        float r = std::max(tol * 0.8f, (view == PCB ? wr.width : view == BB ? 30.f : 12.f) / 2);
-        for (size_t k = 0; k + 1 < wr.pts.size(); k++)
-            if (distPointSeg(w, wr.pts[k], wr.pts[k + 1]) <= r) { h.kind = Hit::WIRE_SEG; h.wire = wr.id; h.index = (int)k; return h; }
+
+    // 5 — part bodies, front-most first so equal distances keep the drawn order
+    for (int i = (int)doc.parts.size() - 1; i >= 0; i--) {
+        const PartInst& p = doc.parts[(size_t)i];
+        if (!partShown(p, view)) continue;
+        if (!p.worldBounds(view).contains(w)) continue;
+        Hit h;
+        h.kind = Hit::PART;
+        h.part = p.id;
+        push(h, 5, 0.f, levelRank.count(p.id) ? levelRank[p.id] : 0);
     }
-    for (int pass = 0; pass < 2; pass++) {
-        if (pass == 1 && layerShown(view, LY_NOTES)) {
-            for (int i = (int)doc.notes.size() - 1; i >= 0; i--) {
-                const Note& n = doc.notes[(size_t)i];
-                if (n.view != view) continue;
-                Vec2 corner = n.pos + n.size;
-                if (dist(corner, w) <= tol * 1.5f) { h.kind = Hit::NOTE_CORNER; h.note = n.id; return h; }
-                if (Rect(n.pos.x, n.pos.y, n.size.x, n.size.y).contains(w)) { h.kind = Hit::NOTE; h.note = n.id; return h; }
-            }
-        }
-        for (int i = (int)doc.parts.size() - 1; i >= 0; i--) {
-            const PartInst& p = doc.parts[(size_t)i];
-            if (!partShown(p, view)) continue;
-            bool background = p.def->isBreadboard || p.def->isBoard;
-            if (background != (pass == 1)) continue;
-            if (p.worldBounds(view).contains(w)) { h.kind = Hit::PART; h.part = p.id; return h; }
+
+    // 6, 7 — annotations and notes (markup under the parts, and under their clicks
+    // too, but above the boards and breadboards they are drawn on)
+    if (layerShown(view, LY_NOTES)) {
+        for (int i = (int)doc.notes.size() - 1; i >= 0; i--) {
+            const Note& n = doc.notes[(size_t)i];
+            if (n.view != view || n.hidden) continue;
+            if (!Rect(n.pos.x, n.pos.y, n.size.x, n.size.y).contains(w)) continue;
+            Hit h;
+            h.kind = Hit::NOTE;
+            h.note = n.id;
+            push(h, view == PCB ? 7 : 5, 0.f, view == PCB ? 0 : decoRank(n.layer, false));
         }
     }
+    if (layerShown(view, LY_ANNO)) {
+        for (int i = (int)doc.annos.size() - 1; i >= 0; i--) {
+            const Anno& a = doc.annos[(size_t)i];
+            if (a.view != view || a.hidden) continue;
+            // Wide enough to grab a shape easily (see annoHitTolPx), but the priority
+            // below stays as it was: a wire end, a bend, a segment or a pin under the
+            // pointer still wins over the markup around it.
+            float tol = std::max(hitRadius(view, 0), annoHitTolPx(a, ui.s) / z);
+            if (!annoHitTest(a, w, tol)) continue;
+            // The same distance the hit test measured, so the nearest stroke wins. A
+            // box (text) has no stroke: it keeps distance 0, i.e. the drawn order.
+            bool stroke = a.kind == AnnoKind::Rect || a.kind == AnnoKind::Line || a.kind == AnnoKind::Circle;
+            float d = stroke ? annoStrokeDist(a, w) * z : 0.f;
+            Hit h;
+            h.kind = Hit::ANNO;
+            h.anno = a.id;
+            push(h, view == PCB ? 6 : 5, d, view == PCB ? 0 : decoRank(a.layer, true));
+        }
+    }
+
+    // Markup is drawn over boards and breadboards: where it is hit, their holes and
+    // bodies give way (8, 9). Everywhere else they keep 4 and 5, so wiring a bare
+    // breadboard works exactly as before.
+    bool markupHit = false;
+    for (auto& c : out)
+        if (c.h.kind == Hit::ANNO || c.h.kind == Hit::NOTE) markupHit = true;
+    if (markupHit) {
+        for (auto& c : out) {
+            if (c.h.kind != Hit::PIN && c.h.kind != Hit::PART) continue;
+            const PartInst* p = doc.part(c.h.part);
+            if (!p || !p->def || !(p->def->isBoard || p->def->isBreadboard)) continue;
+            c.prio = c.h.kind == Hit::PIN ? 8 : 9;
+        }
+    }
+
+    // 10 — ratsnest lines
     if (showRatsnest && layerShown(view, LY_RATSNEST)) {
         for (auto& r : conn.ratsnest(doc, view)) {
-            if (distPointSeg(w, r.a, r.b) <= tol) { h.kind = Hit::RATSNEST; h.rat = r; return h; }
+            float d = distPointSeg(w, r.a, r.b);
+            if (d > hitRadius(view, 0)) continue;
+            Hit h;
+            h.kind = Hit::RATSNEST;
+            h.rat = r;
+            push(h, 10, d * z);
         }
     }
-    return h;
+}
+
+Hit App::hitTest(Vec2 s) {
+    std::vector<HitCand> cands;
+    collectHits(s, cands);
+    const HitCand* best = nullptr;
+    for (auto& c : cands) {
+        if (!best || c.prio < best->prio ||
+            (c.prio == best->prio && (c.rank > best->rank ||
+                                      (c.rank == best->rank && c.d < best->d - 0.01f))))
+            best = &c;
+    }
+    return best ? best->h : Hit();
 }
 
 // ---------------------------------------------------------------------------
 // Interaction
 // ---------------------------------------------------------------------------
+
+// A wire end is connected when any of these holds: it is being dragged onto a pin
+// right now, it is attached and still sits on that pin, or it touches another wire
+// of the same view. Structure alone is not enough — ends[] is only written when the
+// drag finishes, so a mid-drag frame would always show a red dot on a snapped end.
+bool App::wireEndConnected(const Wire& w, int end) const {
+    if (end < 0 || end > 1 || w.pts.size() < 2) return false;
+    Vec2 p = end == 0 ? w.pts.front() : w.pts.back();
+    if ((drag == DRAG_WIRE_NEW || drag == DRAG_WIRE_END) && dragWire == w.id && dragWireEnd == end && wireTargetPart >= 0) return true;
+    const WireEnd& e = w.ends[end];
+    if (e.attached()) {
+        const PartInst* part = doc.part(e.part);
+        if (part && part->def && e.pin >= 0 && e.pin < (int)part->def->pins.size() && part->inView(w.view) &&
+            dist(p, part->pinPos(e.pin, w.view)) <= 1e-2f)
+            return true;
+    }
+    float tol = wireJoinTol(w.view);
+    return wireProximity(w.view, tol).touches(p, w.id, tol);
+}
+
+// Built once per frame (or after any change), not per wire: the old full scan made
+// drawing a design with hundreds of wires quadratic.
+const WireGrid& App::wireProximity(int v, float tol) const {
+    if (wireGridRev != doc.revision || wireGridView != v || wireGridDrag != (int)drag || wireGridDragWire != dragWire ||
+        wireGridDragEnd != dragWireEnd || wireGridTarget != wireTargetPart) {
+        wireGridCache.clear(std::max(200.f, tol * 8.f));
+        for (auto& w : doc.wires) {
+            if (w.view != v || w.pts.size() < 2) continue;
+            wireGridCache.addEnd(w.pts.front(), w.id);
+            wireGridCache.addEnd(w.pts.back(), w.id);
+            for (size_t k = 0; k + 1 < w.pts.size(); k++) wireGridCache.addSeg(w.pts[k], w.pts[k + 1], w.id);
+        }
+        wireGridRev = doc.revision;
+        wireGridView = v;
+        wireGridDrag = (int)drag;
+        wireGridDragWire = dragWire;
+        wireGridDragEnd = dragWireEnd;
+        wireGridTarget = wireTargetPart;
+    }
+    return wireGridCache;
+}
+
+// The one place that adds a bend point, used by the middle button and by the
+// AddBend action. One checkpoint per bend.
+bool App::insertBendAt(const Hit& h, Vec2 world) {
+    Wire* wr = doc.wire(h.wire);
+    if (!wr || h.index < 0 || h.index + 1 >= (int)wr->pts.size()) return false;
+    Vec2 at = closestOnSeg(world, wr->pts[(size_t)h.index], wr->pts[(size_t)h.index + 1]);
+    if (snapToGrid) at = snapv(at, gridSize(view) / 2);
+    // A bend on top of an existing point would be invisible and unclickable.
+    float tol = wireJoinTol(view);
+    for (auto& pt : wr->pts)
+        if (dist(pt, at) <= tol) return false;
+    checkpoint();
+    wr->pts.insert(wr->pts.begin() + h.index + 1, at);
+    wr->tidy = false;
+    dragWire = wr->id;
+    dragBend = h.index + 1;
+    selWires = {wr->id};
+    selParts.clear(); selNotes.clear(); selAnnos.clear();
+    changed();
+    return true;
+}
+
+// What a pointer does. Auto keeps the built-in behaviour of that button, so the
+// settings sheet replaces an Auto with an explicit role instead of adding a second
+// code path. A bound AddBend turns the middle button into a plain pan: bends then
+// come from the keyboard, and the two must not compete for the same press.
+MouseRole App::mouseRoleFor(int slot) const {
+    MouseRole r = binds.mouse[slot < 0 || slot >= kMouseSlots ? 0 : slot];
+    if (r == MouseRole::Auto && slot == SLOT_MIDDLE && binds.chord[(int)Action::AddBend].bound()) return MouseRole::Pan;
+    return r;
+}
+
+bool App::middleButtonPress(Vec2 s) {
+    pressWorld = toWorld(s);
+    Hit h = hitTest(s);
+    if (h.kind == Hit::WIRE_SEG) {
+        if (!insertBendAt(h, pressWorld)) return true;
+        drag = DRAG_WIRE_BEND;
+        return false;
+    }
+    if (h.kind == Hit::WIRE_BEND) {
+        Wire* wr = doc.wire(h.wire);
+        // A wire always keeps its two ends, so the last bend point stays.
+        if (wr && wr->pts.size() > 2 && h.index > 0 && h.index + 1 < (int)wr->pts.size()) {
+            checkpoint();
+            wr->pts.erase(wr->pts.begin() + h.index);
+            wr->tidy = false;
+            changed();
+        }
+        drag = DRAG_NONE;
+        return false;
+    }
+    return true;  // empty canvas (or anything else): pan
+}
 
 void App::startDrag() {
     if (readOnly) { drag = DRAG_PAN; return; }  // viewers can only pan
@@ -374,11 +647,11 @@ void App::startDrag() {
             wr.ends[0] = {pressHit.part, pressHit.pin};
             wr.layer = activeLayer;
             wr.width = doc.rules.traceWidth;
-            if (view == BB) wr.color = rgba(65, 140, 225);
+            wr.color = wireColorMem[view];  // the last colour the user picked
             doc.wires.push_back(wr);
             dragWire = wr.id;
             dragWireEnd = 1;
-            selParts.clear(); selNotes.clear();
+            selParts.clear(); selNotes.clear(); selAnnos.clear();
             selWires = {wr.id};
             drag = DRAG_WIRE_NEW;
             changed();
@@ -400,8 +673,19 @@ void App::startDrag() {
             drag = DRAG_WIRE_BEND;
             break;
         case Hit::WIRE_SEG: {
+            // Dragging a segment moves the whole wire: inserting a bend point here made
+            // a plain click on a wire change its shape. Bends are added with the middle
+            // button (or a double-click) instead.
             Wire* wr = doc.wire(pressHit.wire);
             if (!wr) { drag = DRAG_NONE; return; }
+            if (!selWires.count(wr->id)) {
+                if (in.shift()) {
+                    selWires.insert(wr->id);
+                } else {
+                    selWires = {wr->id};
+                    selParts.clear(); selNotes.clear(); selAnnos.clear();
+                }
+            }
             beginEdit();
             {
                 // A straight horizontal or vertical run slides sideways, keeping its right angles;
@@ -420,7 +704,7 @@ void App::startDrag() {
                     segHorizontal = horiz;
                     wr->tidy = false;
                     selWires = {wr->id};
-                    selParts.clear(); selNotes.clear();
+                    selParts.clear(); selNotes.clear(); selAnnos.clear();
                     drag = DRAG_WIRE_SEG;
                     changed();
                     break;
@@ -431,7 +715,7 @@ void App::startDrag() {
             dragWire = wr->id;
             dragBend = pressHit.index + 1;
             selWires = {wr->id};
-            selParts.clear(); selNotes.clear();
+            selParts.clear(); selNotes.clear(); selAnnos.clear();
             drag = DRAG_WIRE_BEND;
             changed();
             break;
@@ -439,11 +723,11 @@ void App::startDrag() {
         case Hit::PART:
         case Hit::NOTE: {
             if (pressHit.kind == Hit::PART && !selParts.count(pressHit.part)) {
-                if (!in.shift()) { selParts.clear(); selWires.clear(); selNotes.clear(); }
+                if (!in.shift()) { selParts.clear(); selWires.clear(); selNotes.clear(); selAnnos.clear(); }
                 selParts.insert(pressHit.part);
             }
             if (pressHit.kind == Hit::NOTE && !selNotes.count(pressHit.note)) {
-                if (!in.shift()) { selParts.clear(); selWires.clear(); selNotes.clear(); }
+                if (!in.shift()) { selParts.clear(); selWires.clear(); selNotes.clear(); selAnnos.clear(); }
                 selNotes.insert(pressHit.note);
             }
             beginEdit();
@@ -484,12 +768,30 @@ void App::startDrag() {
             selNotes = {pressHit.note};
             drag = DRAG_NOTE_RESIZE;
             break;
+        case Hit::ANNO:
+        case Hit::ANNO_HANDLE: {
+            Anno* a = doc.anno(pressHit.anno);
+            if (!a) { drag = DRAG_NONE; return; }
+            if (!selAnnos.count(a->id)) {
+                if (!in.shift()) { selParts.clear(); selWires.clear(); selNotes.clear(); selAnnos.clear(); }
+                selAnnos.insert(a->id);
+            }
+            beginEdit();
+            dragAnno = a->id;
+            dragAnnoHandle = pressHit.kind == Hit::ANNO_HANDLE ? std::max(0, pressHit.index) : -1;
+            // Shift keeps a picture's proportions: freeze the ratio the drag started with.
+            dragAnnoAspect = a->kind == AnnoKind::Image && a->b.y > 0 ? a->b.x / a->b.y : 0.f;
+            moveAnnoStart.clear();
+            for (int id : selAnnos) if (const Anno* s = doc.anno(id)) moveAnnoStart[id] = {s->a, s->b};
+            drag = DRAG_ANNO;
+            break;
+        }
         default:
             if (in.touch) drag = DRAG_PAN;
             else {
                 drag = DRAG_RUBBER;
                 rubberA = rubberB = pressWorld;
-                if (!in.shift()) { selParts.clear(); selWires.clear(); selNotes.clear(); }
+                if (!in.shift()) { selParts.clear(); selWires.clear(); selNotes.clear(); selAnnos.clear(); }
             }
             break;
     }
@@ -504,7 +806,7 @@ void App::finishPointer() {
             if (readOnly) {  // clicks only select (and show) parts
                 if (h.kind == Hit::PART || h.kind == Hit::PIN) selParts = {h.part};
                 else selParts.clear();
-                selWires.clear(); selNotes.clear();
+                selWires.clear(); selNotes.clear(); selAnnos.clear();
                 break;
             }
             if (h.kind == Hit::PIN && !add && !in.doubleClick) {
@@ -513,7 +815,7 @@ void App::finishPointer() {
             }
             if (h.kind == Hit::PART || h.kind == Hit::PIN) {
                 if (add) { if (!selParts.erase(h.part)) selParts.insert(h.part); }
-                else { selParts = {h.part}; selWires.clear(); selNotes.clear(); }
+                else { selParts = {h.part}; selWires.clear(); selNotes.clear(); selAnnos.clear(); }
                 if (in.doubleClick && compact) drawerInspector = true;
             } else if (h.kind == Hit::WIRE_SEG || h.kind == Hit::WIRE_END || h.kind == Hit::WIRE_BEND) {
                 Wire* wr = doc.wire(h.wire);
@@ -529,11 +831,19 @@ void App::finishPointer() {
                     changed();
                 }
                 if (add) { if (!selWires.erase(h.wire)) selWires.insert(h.wire); }
-                else { selWires = {h.wire}; selParts.clear(); selNotes.clear(); }
+                else { selWires = {h.wire}; selParts.clear(); selNotes.clear(); selAnnos.clear(); }
             } else if (h.kind == Hit::NOTE || h.kind == Hit::NOTE_CORNER) {
                 selNotes = {h.note};
-                selParts.clear(); selWires.clear();
+                selParts.clear(); selWires.clear(); selAnnos.clear();
                 if (in.doubleClick) drawerInspector = compact;
+            } else if (h.kind == Hit::ANNO || h.kind == Hit::ANNO_HANDLE) {
+                if (add) { if (!selAnnos.erase(h.anno)) selAnnos.insert(h.anno); }
+                else { selAnnos = {h.anno}; selParts.clear(); selWires.clear(); selNotes.clear(); }
+                if (in.doubleClick) {
+                    const Anno* anno = doc.anno(h.anno);
+                    if (anno && anno->kind == AnnoKind::Text && tool == TOOL_SELECT) beginInlineAnnoEdit(h.anno);
+                    else drawerInspector = compact;
+                }
             } else if (h.kind == Hit::RATSNEST) {
                 checkpoint();
                 Wire wr;
@@ -547,10 +857,10 @@ void App::finishPointer() {
                 doc.wires.push_back(wr);
                 if (autoTidy) tidyWire(doc, wr.id);
                 selWires = {wr.id};
-                selParts.clear(); selNotes.clear();
+                selParts.clear(); selNotes.clear(); selAnnos.clear();
                 changed();
             } else if (!add) {
-                selParts.clear(); selWires.clear(); selNotes.clear();
+                selParts.clear(); selWires.clear(); selNotes.clear(); selAnnos.clear();
             }
             break;
         }
@@ -592,6 +902,13 @@ void App::finishPointer() {
             changed();
             endEdit();
             break;
+        case DRAG_ANNO:
+            changed();
+            endEdit();
+            dragAnno = -1;
+            dragAnnoHandle = -1;
+            moveAnnoStart.clear();
+            break;
         case DRAG_RUBBER: {
             Rect r = Rect::fromPoints(rubberA, rubberB);
             for (auto& p : doc.parts) if (partShown(p, view) && !p.locked && r.overlaps(p.worldBounds(view)) && !(p.def->isBreadboard && !Rect(r).contains(p.worldBounds(view).center()) && r.w < p.worldBounds(view).w)) selParts.insert(p.id);
@@ -599,7 +916,8 @@ void App::finishPointer() {
                 if (wr.view != view || !wireShown(wr)) continue;
                 for (auto& pt : wr.pts) if (r.contains(pt)) { selWires.insert(wr.id); break; }
             }
-            for (auto& n : doc.notes) if (n.view == view && layerShown(view, LY_NOTES) && r.overlaps(Rect(n.pos.x, n.pos.y, n.size.x, n.size.y))) selNotes.insert(n.id);
+            for (auto& n : doc.notes) if (n.view == view && !n.hidden && layerShown(view, LY_NOTES) && r.overlaps(Rect(n.pos.x, n.pos.y, n.size.x, n.size.y))) selNotes.insert(n.id);
+            for (auto& a : doc.annos) if (a.view == view && !a.hidden && layerShown(view, LY_ANNO) && r.overlaps(annoBounds(a))) selAnnos.insert(a.id);
             break;
         }
         default:
@@ -610,13 +928,26 @@ void App::finishPointer() {
     wireTargetPart = wireTargetPin = -1;
 }
 
+// Point text has no fixed frame: its box follows the glyphs. Measuring it before input
+// handling keeps the hit box, the selection frame and the in-place editor on the text
+// that is actually drawn, whatever changed it last frame (typing, size, font, undo).
+void App::fitPointTexts(int v) {
+    for (auto& a : doc.annos)
+        if (a.view == v && a.kind == AnnoKind::Text && a.pointText) annoFitText(a, g);
+}
+
 void App::canvasInput() {
+    fitPointTexts(view);
     Vec2 m = in.mouse;
     float s = ui.s;
     bool drawerOpen = compact && (drawerParts || drawerInspector || drawerLayers || drawerAI);
     bool overCanvas = rCanvas.contains(m) && !ui.overBlocking(m) && !(drawerOpen && rRight.contains(m)) &&
                       !(simOn && simNotesRect.contains(m));  // the overlay's notes toggle
     Camera& c = cam[view];
+    if (inlineAnnoEdit >= 0 && inlineAnnoRect().contains(m)) {
+        hover = Hit();
+        return;
+    }
 
     // pinch / two-finger gestures
     if (in.pinching || in.pinchScale != 1.f) {
@@ -635,10 +966,60 @@ void App::canvasInput() {
         if (in.cmd() || !in.wheelPrecise) zoomAt(std::pow(1.18f, in.wheelY), m);
         else c.pan += Vec2(-in.wheelX, in.wheelY) * 22 * s;
     }
-    // middle-button pan
-    if (in.middleDown && !prevMiddle && overCanvas) { drag = DRAG_PAN; canvasOwnsPointer = true; lastMouse = m; }
-    if (!in.middleDown && prevMiddle && drag == DRAG_PAN && !in.down) { drag = DRAG_NONE; canvasOwnsPointer = false; }
-    prevMiddle = in.middleDown;
+    // Middle button: by default a bend point on a wire segment, no bend on a bend
+    // point, otherwise pan. Settings ▸ Mouse can replace that with a single role.
+    MouseRole middle = mouseRoleFor(SLOT_MIDDLE);
+    if (in.middlePressed && overCanvas && !ui.blocking() && drag == DRAG_NONE) {
+        canvasOwnsPointer = true;
+        middleDrag = true;
+        lastMouse = m;
+        Hit mh = hitTest(m);
+        switch (readOnly ? MouseRole::Pan : middle) {
+            case MouseRole::AddBend:
+                if (mh.kind == Hit::WIRE_SEG) insertBendAt(mh, toWorld(m));
+                canvasOwnsPointer = false;
+                middleDrag = false;
+                break;
+            case MouseRole::ContextMenu:
+                canvasOwnsPointer = false;
+                middleDrag = false;
+                ui.openMenu(Rect(m.x, m.y, 0, 0), contextMenu(mh));
+                break;
+            case MouseRole::RubberBand:
+                selParts.clear(); selWires.clear(); selNotes.clear(); selAnnos.clear();
+                drag = DRAG_RUBBER;
+                rubberA = rubberB = toWorld(m);
+                break;
+            case MouseRole::None:
+                canvasOwnsPointer = false;
+                middleDrag = false;
+                break;
+            case MouseRole::Pan:
+                drag = DRAG_PAN;
+                break;
+            case MouseRole::Auto:
+                if (middleButtonPress(m)) drag = DRAG_PAN;
+                else if (drag == DRAG_NONE) {
+                    canvasOwnsPointer = false;
+                    middleDrag = false;
+                }
+                break;
+        }
+    }
+    if (middleDrag && !in.middleDown) {
+        if (drag == DRAG_WIRE_BEND) finishPointer();  // commit the drag into one undo step
+        else drag = DRAG_NONE;
+        middleDrag = false;
+        canvasOwnsPointer = false;
+    }
+    // A right-button pan ends when the right button comes up.
+    if (drag == DRAG_PAN && !middleDrag && !in.down && !in.rightDown)
+        drag = DRAG_NONE, canvasOwnsPointer = false;
+
+    // A drawing tool owns the pointer: it decides before anything can be selected.
+    if (annoToolActive() && !ui.blocking() && drag != DRAG_PAN) {
+        if (annoToolInput()) return;
+    }
 
     hover = Hit();
     if (drag == DRAG_NONE && overCanvas && !in.touch && !ui.blocking()) hover = hitTest(m);
@@ -669,11 +1050,40 @@ void App::canvasInput() {
     }
 
     // right-click context menu
+    // Right button: the context menu by default, or whatever role the user picked.
     if (in.rightPressed && overCanvas && !ui.blocking() && drag == DRAG_NONE && !readOnly) {
         Hit h = hitTest(m);
-        if ((h.kind == Hit::PART || h.kind == Hit::PIN) && !selParts.count(h.part)) { selParts = {h.part}; selWires.clear(); selNotes.clear(); }
-        if ((h.kind == Hit::WIRE_SEG || h.kind == Hit::WIRE_BEND || h.kind == Hit::WIRE_END) && !selWires.count(h.wire)) { selWires = {h.wire}; selParts.clear(); selNotes.clear(); }
-        if (h.kind == Hit::NOTE) { selNotes = {h.note}; selParts.clear(); selWires.clear(); }
+        switch (mouseRoleFor(SLOT_RIGHT)) {
+            case MouseRole::Pan:
+                canvasOwnsPointer = true;
+                lastMouse = m;
+                drag = DRAG_PAN;
+                in.rightPressed = false;  // consumed: no menu
+                break;
+            case MouseRole::RubberBand:
+                selParts.clear(); selWires.clear(); selNotes.clear(); selAnnos.clear();
+                drag = DRAG_RUBBER;
+                rubberA = rubberB = toWorld(m);
+                in.rightPressed = false;
+                break;
+            case MouseRole::AddBend:
+                if (h.kind == Hit::WIRE_SEG) insertBendAt(h, toWorld(m));
+                in.rightPressed = false;
+                break;
+            case MouseRole::None:
+                in.rightPressed = false;
+                break;
+            case MouseRole::Auto:
+            case MouseRole::ContextMenu:
+                break;  // falls through to the menu below
+        }
+    }
+    if (in.rightPressed && overCanvas && !ui.blocking() && drag == DRAG_NONE && !readOnly) {
+        Hit h = hitTest(m);
+        if ((h.kind == Hit::PART || h.kind == Hit::PIN) && !selParts.count(h.part)) { selParts = {h.part}; selWires.clear(); selNotes.clear(); selAnnos.clear(); }
+        if ((h.kind == Hit::WIRE_SEG || h.kind == Hit::WIRE_BEND || h.kind == Hit::WIRE_END) && !selWires.count(h.wire)) { selWires = {h.wire}; selParts.clear(); selNotes.clear(); selAnnos.clear(); }
+        if (h.kind == Hit::NOTE) { selNotes = {h.note}; selParts.clear(); selWires.clear(); selAnnos.clear(); }
+        if (h.kind == Hit::ANNO || h.kind == Hit::ANNO_HANDLE) { selAnnos = {h.anno}; selParts.clear(); selWires.clear(); selNotes.clear(); }
         ui.openMenu(Rect(m.x, m.y, 0, 0), contextMenu(h));
     }
 
@@ -682,9 +1092,47 @@ void App::canvasInput() {
         canvasOwnsPointer = true;
         pressWorld = toWorld(m);
         pressHit = hitTest(m);
+        // Usually handled on this press; finishPointer retains the same-frame release path for tests.
+        if (!readOnly && !spaceDown && tool == TOOL_SELECT && in.doubleClick && (pressHit.kind == Hit::ANNO || pressHit.kind == Hit::ANNO_HANDLE)) {
+            const Anno* anno = doc.anno(pressHit.anno);
+            if (anno && anno->kind == AnnoKind::Text) {
+                selAnnos = {anno->id};
+                selParts.clear(); selWires.clear(); selNotes.clear();
+                beginInlineAnnoEdit(anno->id);
+                drag = DRAG_NONE;
+                canvasOwnsPointer = false;
+                in.pressed = false;
+                return;
+            }
+        }
         lastMouse = m;
         longPressFired = false;
-        drag = spaceDown ? DRAG_PAN : DRAG_PENDING;
+        if (!spaceDown) {
+            drag = DRAG_PENDING;
+        } else {
+            switch (mouseRoleFor(SLOT_SPACE_LEFT)) {
+                case MouseRole::AddBend:
+                    if (pressHit.kind == Hit::WIRE_SEG) insertBendAt(pressHit, pressWorld);
+                    drag = DRAG_NONE;
+                    break;
+                case MouseRole::RubberBand:
+                    drag = DRAG_RUBBER;
+                    rubberA = rubberB = toWorld(m);
+                    break;
+                case MouseRole::ContextMenu:
+                    ui.openMenu(Rect(m.x, m.y, 0, 0), contextMenu(pressHit));
+                    drag = DRAG_NONE;
+                    break;
+                case MouseRole::None:
+                    drag = DRAG_NONE;
+                    break;
+                case MouseRole::Auto:
+                case MouseRole::Pan:
+                default:
+                    drag = DRAG_PAN;  // what space + drag has always done
+                    break;
+            }
+        }
         if (simOn && (pressHit.kind == Hit::PART || pressHit.kind == Hit::PIN)) {
             PartInst* p = doc.part(pressHit.part);
             if (p && p->def->sim == "pushbutton") { simPressed.insert(p->id); drag = DRAG_NONE; }
@@ -695,15 +1143,15 @@ void App::canvasInput() {
         }
     }
 
-    if (canvasOwnsPointer && (in.down || in.middleDown)) {
+    if (canvasOwnsPointer && (in.down || in.middleDown || in.rightDown)) {
         Vec2 w = toWorld(m);
         float moved = dist(m, in.pressPos);
         if (drag == DRAG_PENDING) {
             if (in.touch && moved < 12 * s && SDL_GetTicks() - in.pressTime > 550 && !longPressFired && !readOnly) {
                 longPressFired = true;
                 Hit h = pressHit;
-                if ((h.kind == Hit::PART || h.kind == Hit::PIN) && !selParts.count(h.part)) { selParts = {h.part}; selWires.clear(); selNotes.clear(); }
-                if (h.kind == Hit::WIRE_SEG && !selWires.count(h.wire)) { selWires = {h.wire}; selParts.clear(); selNotes.clear(); }
+                if ((h.kind == Hit::PART || h.kind == Hit::PIN) && !selParts.count(h.part)) { selParts = {h.part}; selWires.clear(); selNotes.clear(); selAnnos.clear(); }
+                if (h.kind == Hit::WIRE_SEG && !selWires.count(h.wire)) { selWires = {h.wire}; selParts.clear(); selNotes.clear(); selAnnos.clear(); }
                 ui.openMenu(Rect(m.x, m.y, 0, 0), contextMenu(h));
                 drag = DRAG_NONE;
             } else if (moved > (in.touch ? 10.f : 4.f) * s) {
@@ -783,6 +1231,32 @@ void App::canvasInput() {
                     changed();
                 }
                 break;
+            case DRAG_ANNO: {
+                Anno* a = doc.anno(dragAnno);
+                if (!a) break;
+                if (dragAnnoHandle == kAnnoRotateHandle && a->kind == AnnoKind::Image) {
+                    // Turning a picture: no grid snapping, Shift steps it by 15°.
+                    annoMoveHandle(*a, kAnnoRotateHandle, w, 0.f, in.shift());
+                } else if (dragAnnoHandle >= 0) {
+                    Vec2 b = snapToGrid ? snapv(w, gridSize(view) / 2) : w;
+                    // Shift on a picture's handle keeps the width/height ratio it had when
+                    // the drag began (corner handles and edge handles alike).
+                    float keep = (in.shift() && a->kind == AnnoKind::Image) ? dragAnnoAspect : 0.f;
+                    annoMoveHandle(*a, dragAnnoHandle, b, keep, false);
+                } else {
+                    Vec2 d = w - pressWorld;
+                    if (snapToGrid) d = snapv(d, gridSize(view) / 2);
+                    for (auto& kv : moveAnnoStart) {
+                        Anno* m = doc.anno(kv.first);
+                        if (!m) continue;
+                        m->a = kv.second.first;
+                        m->b = kv.second.second;
+                        annoTranslate(*m, d);
+                    }
+                }
+                changed();
+                break;
+            }
             default:
                 break;
         }
@@ -841,19 +1315,25 @@ std::vector<MenuItem> App::contextMenu(const Hit& h) {
         int wid = h.wire;
         if (view == BB) {
             MenuItem colors;
-            colors.label = "Wire Color";
-            const std::pair<const char*, uint32_t> cs[] = {{"Blue", rgba(65, 140, 225)}, {"Red", rgba(220, 50, 50)}, {"Black", rgba(40, 40, 40)},
-                                                           {"Yellow", rgba(240, 200, 40)}, {"Green", rgba(40, 170, 80)}, {"Orange", rgba(245, 140, 30)},
-                                                           {"White", rgba(240, 240, 240)}, {"Grey", rgba(150, 150, 150)}, {"Purple", rgba(140, 70, 190)}};
-            for (auto& cc : cs) {
-                uint32_t col = cc.second;
-                colors.children.push_back(item(cc.first, [this, col]() {
-                    checkpoint();
-                    for (int id : selWires) if (Wire* w = doc.wire(id)) w->color = col;
-                    changed();
-                }));
+            colors.label = std::string("Wire Color");
+            const char* names[] = {"color.blue", "color.red", "color.black", "color.yellow", "color.green",
+                                   "color.orange", "color.white", "color.grey", "color.purple"};
+            const uint32_t cv[] = {rgba(65, 140, 225), rgba(220, 50, 50), rgba(40, 40, 40), rgba(240, 200, 40), rgba(40, 170, 80),
+                                   rgba(245, 140, 30), rgba(240, 240, 240), rgba(150, 150, 150), rgba(140, 70, 190)};
+            for (int ci = 0; ci < 9; ci++) {
+                uint32_t col = cv[ci];
+                colors.children.push_back(item(uiText(names[ci]), [this, col]() { setWireColor(view, selWires, col); }));
             }
             m.push_back(colors);
+            // Eyedropper: keep this wire's colour for the next wires, without repainting it.
+            if (const Wire* wt = doc.wire(wid)) {
+                uint32_t c = wt->color;
+                m.push_back(item(std::string("Use This Colour for New Wires"), [this, c]() {
+                    wireColorMem[view] = c;
+                    saveWirePrefs(view);
+                    changed();  // repaint nothing, but the tool button colour may change
+                }));
+            }
         }
         if (view == PCB) {
             m.push_back(item("Move to Other Layer", [this]() {
@@ -871,7 +1351,40 @@ std::vector<MenuItem> App::contextMenu(const Hit& h) {
         m.push_back(MenuItem::sep());
         m.push_back(item("Delete Wire", [this]() { deleteSelection(); }, "Del"));
     } else if (h.kind == Hit::NOTE) {
-        m.push_back(item("Delete Note", [this]() { deleteSelection(); }, "Del"));
+        m.push_back(item(std::string("Delete Note"), [this]() { deleteSelection(); }, "Del"));
+    } else if (h.kind == Hit::ANNO || h.kind == Hit::ANNO_HANDLE) {
+        MenuItem colors;
+        colors.label = std::string("COLOR");
+        const char* names[] = {"anno.color.grey", "anno.color.ink", "anno.color.blue",
+                               "anno.color.red", "anno.color.green", "anno.color.orange"};
+        for (size_t i = 0; i < annoPalette().size(); i++) {
+            uint32_t col = annoPalette()[i];
+            colors.children.push_back(item(uiText(names[i]), [this, col]() {
+                checkpoint();
+                for (int id : selAnnos) if (Anno* a = doc.anno(id)) a->stroke = col;
+                changed();
+            }));
+        }
+        m.push_back(colors);
+        m.push_back(item(std::string("Dashed line"), [this]() {
+            checkpoint();
+            for (int id : selAnnos) if (Anno* a = doc.anno(id)) a->dashed = !a->dashed;
+            changed();
+        }));
+        // A picture's "dashed line" is its frame: offer the frame itself here too.
+        if (!selAnnos.empty()) {
+            const Anno* first = doc.anno(*selAnnos.begin());
+            if (first && first->kind == AnnoKind::Image) {
+                bool framed = !first->framed;
+                m.push_back(item(std::string("Border"), [this, framed]() {
+                    checkpoint();
+                    for (int id : selAnnos) if (Anno* a = doc.anno(id)) a->framed = framed;
+                    changed();
+                }));
+            }
+        }
+        m.push_back(MenuItem::sep());
+        m.push_back(item(std::string("Delete Annotation"), [this]() { deleteSelection(); }, "Del"));
     } else {
         m.push_back(item("Paste", [this]() { paste(); }, "Ctrl+V"));
         m.push_back(item("Add Note", [this]() { addNote(); }));
@@ -1041,6 +1554,89 @@ void App::drawPartIcon(const PartDefPtr& def, Rect r) {
     }
 }
 
+// A picture annotation: the backdrop behind its transparent pixels, the picture
+// itself (or a placeholder when it cannot be decoded), then the optional frame and the
+// selection handles. Everything follows Anno::rotation: clockwise about the centre.
+void App::drawImageAnno(const Anno& a, int v, const Camera& c, float zoom, float uiScale, bool selected, bool hovered) {
+    const float s = uiScale > 0 ? uiScale : 1.f;
+    const float z = std::max(zoom, 1e-6f);
+    auto S = [&](Vec2 w) { return c.pan + w * zoom; };
+    const Rect box = annoImageRect(a);
+    const Vec2 sz(box.w, box.h);
+    const Vec2 ctr = S(annoImageCenter(a));
+    Vec2 corner[4];
+    for (int i = 0; i < 4; i++) corner[i] = S(annoImageCorner(a, i));
+
+    // 1 — the backdrop: white paper behind a transparent logo, dark for a screenshot…
+    if (a.fill & 0xFF) g.fillPoly({corner[0], corner[1], corner[2], corner[3]}, a.fill);
+
+    // 2 — the picture. The cache rasterizes an SVG at the size it is drawn at (so a
+    // zoomed symbol stays sharp) and decodes a bitmap once per size bucket.
+    const ImageBlob* blob = doc.image(a.image);
+    SDL_Texture* tex = nullptr;
+    if (blob) tex = imageCache.get(a.image, *blob, (int)std::ceil(std::max(sz.x, sz.y) * zoom));
+    const float wpx = std::max(1.f, sz.x * zoom), hpx = std::max(1.f, sz.y * zoom);
+    if (tex) {
+        g.image(tex, Rect(ctr.x - wpx / 2, ctr.y - hpx / 2, wpx, hpx), a.rotation);
+    } else if (wpx > 3 && hpx > 3) {
+        // No renderer, a broken file or a picture this build cannot decode: a dashed
+        // box with a cross, so the annotation is still visible and selectable.
+        g.fillPoly({corner[0], corner[1], corner[2], corner[3]}, rgba(236, 238, 241));
+        const float ph = std::max(1.f, s), da = std::max(6 * s, 1.f), ga = std::max(4 * s, 1.f);
+        const uint32_t grid = rgba(150, 156, 166);
+        for (int i = 0; i < 4; i++) g.dashedLine(corner[i], corner[(i + 1) % 4], ph, da, ga, grid);
+        g.dashedLine(corner[0], corner[2], ph, da, ga, grid);
+        g.dashedLine(corner[1], corner[3], ph, da, ga, grid);
+    }
+
+    // 3 — the optional frame: dashed or solid, width from the same steps the shapes use.
+    // On the PCB markup is always dashed (a solid line there would read as copper).
+    if (a.framed) {
+        const bool dashed = a.dashed || v == PCB;
+        const float width = annoStrokePx(a, uiScale);
+        const float dash = std::max(7 * s, width * 3.5f), gap = std::max(5 * s, width * 2.5f);
+        for (int i = 0; i < 4; i++) {
+            const Vec2 q0 = corner[i], q1 = corner[(i + 1) % 4];
+            if (dashed) g.dashedLine(q0, q1, width, dash, gap, a.stroke);
+            else g.line(q0, q1, width, a.stroke);
+        }
+    }
+
+    // 4 — the selection frame is the picture's own box (grown a little), rotated with it.
+    auto grownCorners = [&](float growPx, Vec2 out[4]) {
+        Anno grown = a;
+        const float gw = growPx / z;
+        grown.b = sz + Vec2(2 * gw, 2 * gw);
+        grown.a = annoImageCenter(a) - grown.b / 2;
+        for (int i = 0; i < 4; i++) out[i] = S(annoImageCorner(grown, i));
+    };
+    if (hovered && !selected) {
+        Vec2 q[4];
+        grownCorners(2 * s, q);
+        for (int i = 0; i < 4; i++) g.line(q[i], q[(i + 1) % 4], std::max(1.f, s), withAlpha(rgba(28, 116, 222), 90));
+    }
+    if (selected) {
+        Vec2 q[4];
+        grownCorners(3 * s, q);
+        for (int i = 0; i < 4; i++) g.line(q[i], q[(i + 1) % 4], std::max(1.f, s), withAlpha(rgba(28, 116, 222), 170));
+        const float hh = 9 * s;
+        for (int i = 0; i < annoHandleCount(a); i++) {
+            Vec2 h = S(annoHandleAt(a, i));
+            Rect hr(h.x - hh / 2, h.y - hh / 2, hh, hh);
+            g.fillRect(hr, rgba(255, 255, 255));
+            g.strokeRect(hr, std::max(1.f, s), rgba(28, 116, 222));
+        }
+        // The rotation handle sits on a short stem above the top edge.
+        Vec2 topMid = S(annoImageCorner(a, 4));
+        Vec2 rot = S(annoRotateHandleAt(a, kRotateHandlePx * s / z));
+        g.line(topMid, rot, std::max(1.f, s), withAlpha(rgba(28, 116, 222), 120));
+        const float rr = hh / 2;
+        g.fillCircle(rot, rr, rgba(255, 255, 255));
+        g.strokeCircle(rot, rr, std::max(1.f, s), rgba(28, 116, 222));
+        g.arc(rot, rr * 0.5f, -60, 200, std::max(1.f, s), rgba(28, 116, 222));  // a turning arrow
+    }
+}
+
 void App::drawCanvas(int v, const Camera& c, Rect vp, bool exporting) {
     float s = ui.s, z = c.zoom;
     auto S = [&](Vec2 w) { return c.pan + w * z; };
@@ -1095,17 +1691,9 @@ void App::drawCanvas(int v, const Camera& c, Rect vp, bool exporting) {
             g.polyline(pts, std::max(1.f, w.width * z), col);
         }
         if (!exporting && (sel || v != PCB)) {
-            ensureConn();
             for (int e = 0; e < 2; e++) {
                 Vec2 p = e == 0 ? pts.front() : pts.back();
-                bool connected = w.ends[e].attached();
-                if (!connected) {
-                    Vec2 wp = e == 0 ? w.pts.front() : w.pts.back();
-                    for (auto& o : doc.wires) {
-                        if (o.id == w.id || o.view != v) continue;
-                        if (dist(o.pts.front(), wp) < 3 || dist(o.pts.back(), wp) < 3) { connected = true; break; }
-                    }
-                }
+                bool connected = wireEndConnected(w, e);
                 float r = (v == BB ? 11 : 9) * z;
                 if (r < 2.5f * s) r = 2.5f * s;
                 if (v == BB || sel || !connected) g.fillCircle(p, r, connected ? rgba(60, 180, 70) : rgba(225, 50, 50));
@@ -1114,9 +1702,33 @@ void App::drawCanvas(int v, const Camera& c, Rect vp, bool exporting) {
         }
     };
 
-    // notes
-    for (auto& n : doc.notes) {
-        if (n.view != v || (!exporting && !layerShown(v, LY_NOTES))) continue;
+    // ratsnest: under everything else, so a wire that is still to be routed never
+    // covers a part or the markup drawn around it
+    if (showRatsnest && !exporting && layerShown(v, LY_RATSNEST)) {
+        ensureConn();
+        uint32_t rc = v == BB ? rgba(60, 60, 200, 200) : v == SCH ? rgba(90, 90, 220, 220) : rgba(255, 255, 255, 220);
+        for (auto& r : conn.ratsnest(doc, v)) {
+            bool hov = hover.kind == Hit::RATSNEST && hover.rat.pa == r.pa && hover.rat.pb == r.pb;
+            g.dashedLine(S(r.a), S(r.b), (hov ? 3.f : 1.6f) * s, 6 * s, 4 * s, hov ? kSel : rc);
+        }
+    }
+
+    // Board and backboard bodies are drawn first, then the notes and the markup, and
+    // only then every other part: markup is meant to frame a circuit, so it has to sit
+    // on top of the board it frames, while pins and silkscreen stay above the markup.
+    auto isSubstrate = [](const PartInst& p) { return p.def && (p.def->isBoard || p.def->isBreadboard); };
+    for (auto& p : doc.parts) {
+        if (!p.inView(v) || !isSubstrate(p) || !visible(p.worldBounds(v))) continue;
+        if (!exporting && !partShown(p, v)) continue;
+        drawPrims(p, v, c);
+    }
+
+    // Notes, markup and components interleave by layer. Every note/annotation carries a
+    // slot relative to the component levels of its view (0 = under all of them,
+    // Document::levelCount() = above all). The PCB draws through copper/pad/silk passes,
+    // so there markup can sit under the board or above the whole board; breadboard and
+    // schematic interleave decoration by decoration between levels.
+    auto drawNote = [&](const Note& n) {
         Rect r(S(n.pos).x, S(n.pos).y, n.size.x * z, n.size.y * z);
         g.fillRect(Rect(r.x + 3 * s, r.y + 4 * s, r.w, r.h), rgba(0, 0, 0, 30));
         g.fillRect(r, rgba(255, 246, 176));
@@ -1124,49 +1736,49 @@ void App::drawCanvas(int v, const Camera& c, Rect vp, bool exporting) {
         float px = 70 * z;
         if (px >= 5) {
             auto lines = wrapText(g, n.text, px, r.w - 80 * z);
+            g.pushClip(r);  // a note is a box: its text never spills over the paper
             for (size_t i = 0; i < lines.size(); i++) {
                 float y = r.y + 40 * z + px * 1.3f * ((float)i + 0.5f);
                 if (y > r.b() - px * 0.5f) break;
                 g.text({r.x + 40 * z, y}, lines[i], px, rgba(60, 50, 20), 0);
             }
+            g.popClip();
         }
         if (selVisible && selNotes.count(n.id)) {
             g.strokeRect(r.inset(-3 * s), 2 * s, kSel);
             g.fillRect({r.r() - 5 * s, r.b() - 5 * s, 10 * s, 10 * s}, kSel);
         }
-    }
-
-    if (v == PCB) {
-        auto shownPcb = [&](const PartInst& p, int layer) { return exporting || (!p.hiddenIn(PCB) && layerShown(PCB, layer)); };
-        for (auto& p : doc.parts) if (p.inView(PCB) && p.def->isBoard && shownPcb(p, LY_BOARD)) drawPrims(p, PCB, c);
-        for (auto& w : doc.wires) if (w.view == PCB && w.layer != activeLayer) drawWire(w);
-        // pads
-        for (auto& p : doc.parts) {
-            if (!p.inView(PCB) || p.def->isBoard || !visible(p.worldBounds(PCB)) || !shownPcb(p, LY_PADS)) continue;
-            for (size_t i = 0; i < p.def->pins.size(); i++) {
-                const PinDef& pin = p.def->pins[i];
-                drawPad(g, S(p.pinPos((int)i, PCB)), pin, pin.padSize(p.place[PCB]), z);
-            }
-            for (auto& h : p.def->holes) g.fillCircle(S(p.place[PCB].apply(h.first)), h.second / 2 * z, rgba(30, 30, 32));
+    };
+    auto drawAnnoHere = [&](Anno& a) {
+        if (a.kind == AnnoKind::Text && a.pointText) annoFitText(a, g);
+        bool sel = selVisible && selAnnos.count(a.id) > 0;
+        bool hov = selVisible && hover.anno == a.id;
+        // Pictures need the texture cache, so they are drawn by the canvas itself; the
+        // shape and text kinds stay in drawAnno().
+        if (a.kind == AnnoKind::Image) {
+            drawImageAnno(a, v, c, z, s, sel, hov);
+            return;
         }
-        for (auto& w : doc.wires) if (w.view == PCB && w.layer == activeLayer) drawWire(w);
-        for (auto& p : doc.parts) {
-            if (!p.inView(PCB) || p.def->isBoard || !visible(p.worldBounds(PCB))) continue;
-            if (shownPcb(p, LY_SILK)) drawPrims(p, PCB, c);
-            if (showPartLabels && shownPcb(p, LY_LABELS) && p.type != "via" && p.type != "hole") {
-                Rect b = p.worldBounds(PCB);
-                g.text(S({b.x, b.y - 45}), p.label, 50 * z, rgba(255, 255, 255, 230), 0);
+        drawAnno(g, a, c.pan, z, s, sel, hov);
+    };
+    const int slots = doc.levelCount(v);
+    auto drawDecorations = [&](int slot) {
+        if (exporting || layerShown(v, LY_NOTES))
+            for (auto& n : doc.notes)
+                if (n.view == v && !n.hidden && std::clamp(n.layer, 0, slots) == slot) drawNote(n);
+        if (!exporting && !layerShown(v, LY_ANNO)) return;
+        for (auto& a : doc.annos)
+            if (a.view == v && !a.hidden && std::clamp(a.layer, 0, slots) == slot) drawAnnoHere(a);
+    };
+    auto drawPartBody = [&](const PartInst& p) {
+            if (!p.inView(v) || !visible(p.worldBounds(v))) return;
+            if (!exporting && (p.hiddenIn(v) || !layerShown(v, LY_PARTS))) return;
+            if (!isSubstrate(p)) {
+                drawPrims(p, v, c);
             }
-        }
-    } else {
-        for (auto& p : doc.parts) {
-            if (!p.inView(v) || !visible(p.worldBounds(v))) continue;
-            if (!exporting && (p.hiddenIn(v) || !layerShown(v, LY_PARTS))) continue;
-            drawPrims(p, v, c);
-            if (v == SCH && showPartLabels && (exporting || layerShown(SCH, LY_LABELS)) && p.def->netProp.empty()) {
+            if (!isSubstrate(p) && v == SCH && showPartLabels && (exporting || layerShown(SCH, LY_LABELS)) && p.def->netProp.empty()) {
                 Rect b = p.worldBounds(SCH);
-                std::string lbl = p.label;
-                if (!p.def->valueProp.empty() && p.def->valueProp != "pins") lbl += "  " + p.prop(p.def->valueProp);
+                std::string lbl = p.schematicLabel();
                 g.text(S({b.x, b.y - 45}), lbl, 55 * z, rgba(40, 40, 120), 0);
             }
             // breadboard holes in use light up green
@@ -1185,6 +1797,46 @@ void App::drawCanvas(int v, const Camera& c, Rect vp, bool exporting) {
                 for (size_t i = 0; i < p.def->pins.size(); i++)
                     if (!conn.pinConnectedInView(SCH, p.id, (int)i)) g.fillCircle(S(p.pinPos((int)i, SCH)), std::max(1.5f * s, 12 * z), rgba(220, 60, 60, 200));
             }
+    };
+    // boards and breadboards are the backdrop: always behind the decorations
+    for (auto& p : doc.parts) if (p.inView(v) && isSubstrate(p)) drawPartBody(p);
+
+    if (v == PCB) {
+        drawDecorations(0);
+        auto shownPcb = [&](const PartInst& p, int layer) { return exporting || (!p.hiddenIn(PCB) && layerShown(PCB, layer)); };
+        // the board itself went down under the markup, above
+        for (auto& w : doc.wires) if (w.view == PCB && w.layer != activeLayer) drawWire(w);
+        // pads
+        for (auto& p : doc.parts) {
+            if (!p.inView(PCB) || p.def->isBoard || !visible(p.worldBounds(PCB)) || !shownPcb(p, LY_PADS)) continue;
+            for (size_t i = 0; i < p.def->pins.size(); i++) {
+                const PinDef& pin = p.def->pins[i];
+                drawPad(g, S(p.pinPos((int)i, PCB)), pin, pin.padSize(p.place[PCB]), z);
+            }
+            for (auto& h : p.def->holes) g.fillCircle(S(p.place[PCB].apply(h.first)), h.second / 2 * z, rgba(30, 30, 32));
+        }
+        for (auto& w : doc.wires) if (w.view == PCB && w.layer == activeLayer) drawWire(w);
+        for (auto& p : doc.parts) {
+            if (!p.inView(PCB) || p.def->isBoard || !visible(p.worldBounds(PCB))) continue;
+            if (shownPcb(p, LY_SILK)) drawPrims(p, PCB, c);
+            if (showPartLabels && shownPcb(p, LY_LABELS) && p.type != "via" && p.type != "hole") {
+                Rect b = p.worldBounds(PCB);
+                g.text(S({b.x, b.y - 45}), p.silkLabel(), 50 * z, rgba(255, 255, 255, 230), 0, FONT_MONO);
+            }
+        }
+        for (int slot = 1; slot <= slots; slot++) drawDecorations(slot);
+    } else {
+        // component levels, back to front: a group is one level
+        std::vector<std::vector<const PartInst*>> levels;
+        for (auto& p : doc.parts) {
+            if (!p.inView(v) || isSubstrate(p)) continue;
+            if (p.group > 0 && !levels.empty() && levels.back().front()->group == p.group) levels.back().push_back(&p);
+            else levels.push_back({&p});
+        }
+        drawDecorations(0);
+        for (size_t k = 0; k < levels.size(); k++) {
+            for (auto* p : levels[k]) drawPartBody(*p);
+            drawDecorations((int)k + 1);
         }
         for (auto& w : doc.wires) if (w.view == v) drawWire(w);
         // schematic junction dots where 3+ things meet
@@ -1203,6 +1855,8 @@ void App::drawCanvas(int v, const Camera& c, Rect vp, bool exporting) {
             for (auto& kv : cnt) if (kv.second >= 3) g.fillCircle(S(Vec2((float)kv.first.first, (float)kv.first.second)), std::max(2.5f * s, 22 * z), rgba(48, 48, 48));
         }
     }
+    if (!exporting) drawAnnoPreview(c, z, s);
+
 
     // simulation effects
     if (simOn && v != PCB) {
@@ -1231,16 +1885,6 @@ void App::drawCanvas(int v, const Camera& c, Rect vp, bool exporting) {
                     }
                 }
             }
-        }
-    }
-
-    // ratsnest
-    if (showRatsnest && !exporting && layerShown(v, LY_RATSNEST)) {
-        ensureConn();
-        uint32_t rc = v == BB ? rgba(60, 60, 200, 200) : v == SCH ? rgba(90, 90, 220, 220) : rgba(255, 255, 255, 220);
-        for (auto& r : conn.ratsnest(doc, v)) {
-            bool hov = hover.kind == Hit::RATSNEST && hover.rat.pa == r.pa && hover.rat.pb == r.pb;
-            g.dashedLine(S(r.a), S(r.b), (hov ? 3.f : 1.6f) * s, 6 * s, 4 * s, hov ? kSel : rc);
         }
     }
 
@@ -1296,7 +1940,7 @@ void App::drawCanvas(int v, const Camera& c, Rect vp, bool exporting) {
         if (tipPart >= 0 && !in.touch) {
             const PartInst* p = doc.part(tipPart);
             if (p && tipPin >= 0 && tipPin < (int)p->def->pins.size()) {
-                std::string tip = p->label + " · " + p->def->pins[(size_t)tipPin].name;
+                std::string tip = p->pinAddress(tipPin);
                 if (simOn) {
                     int net = conn.netOf(p->id, tipPin);
                     if (net >= 0 && net < (int)sim.netVoltage.size()) {
@@ -1306,11 +1950,11 @@ void App::drawCanvas(int v, const Camera& c, Rect vp, bool exporting) {
                     }
                 }
                 float px = 13 * s;
-                float tw = g.textWidth(tip, px) + 16 * s;
+                float tw = g.textWidth(tip, px, FONT_MONO) + 16 * s;
                 Rect r(in.mouse.x + 14 * s, in.mouse.y + 18 * s, tw, 26 * s);
                 if (r.r() > vp.r()) r.x = in.mouse.x - tw - 8 * s;
                 g.fillRoundRect(r, 5 * s, rgba(40, 40, 46, 235));
-                g.text({r.x + 8 * s, r.center().y}, tip, px, rgba(255, 255, 255), 0);
+                g.text({r.x + 8 * s, r.center().y}, tip, px, rgba(255, 255, 255), 0, FONT_MONO);
             }
         }
         // what the next click does while a wire is being routed

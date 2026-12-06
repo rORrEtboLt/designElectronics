@@ -1,4 +1,4 @@
-# The `.dez` file format (version 1)
+# The `.dez` file format (version 3)
 
 A designElectronics project is one UTF-8 **JSON** file with the extension
 `.dez`. It is self-contained: besides the design itself it embeds the full
@@ -13,7 +13,7 @@ y axis points down. Breadboard holes are 100 mil apart.
 ```jsonc
 {
   "format": "designElectronics",   // required, identifies the file
-  "version": 1,                    // format version; readers ignore unknown fields
+  "version": 3,                    // format version; readers ignore unknown fields
   "app": "designElectronics 0.1.0",
   "uid": "97b8da3c1e0f4a21",       // optional: stable design id; local version history follows it
   "title": "LED with battery",
@@ -30,9 +30,12 @@ y axis points down. Breadboard holes are 100 mil apart.
   },
   "rules": { "traceWidth": 24, "clearance": 12, "viaPad": 40, "viaDrill": 20 },
   "nextId": 14,
+  "nextGroup": 2,                  // optional: next hierarchy group id (version 3 and newer)
   "parts":   [ ... ],
   "wires":   [ ... ],
   "notes_":  [ ... ],              // sticky notes on the canvas
+  "annos":   [ ... ],              // drawing annotations (version 2 and newer)
+  "images":  { ... },              // optional: pictures an image annotation points at
   "library": [ ... ],              // embedded part definitions
   "skins":   [ ... ]               // optional: borrowed breadboard looks (see below)
 }
@@ -53,6 +56,7 @@ y axis points down. Breadboard holes are 100 mil apart.
   },
   "locked": true,                  // optional: can't be moved or deleted in the editor
   "skin": "fz-1a2b3c4d5e6f7a8b",   // optional: breadboard look from the top-level "skins" list
+  "group": 2,                      // optional: hierarchy group (version 3 and newer)
   "code": "void setup() {…}\nvoid loop() {…}"  // optional: the board's program (Arduino sketch)
 }
 ```
@@ -82,6 +86,14 @@ converted to primitives on import so no SVG renderer is needed to open the file.
 ```
 
 A reader that doesn't know skins ignores them and draws the part's own look.
+## Hierarchy
+
+The order of `parts` is the stacking order: earlier entries are further back,
+later ones are further forward. A part with a `group` id shares its level with
+every other part carrying the same id. Group members must be **neighbours** in
+the array; readers pull scattered members together, and a group left with fewer
+than two members is dissolved. Groups never nest: a part has at most one group
+id, so a group cannot contain another group. `nextGroup` is the next free id.
 
 ## Wires and traces
 
@@ -115,17 +127,130 @@ pin, or within 3 mil of another wire end in the same view, connects to it.
 ## Notes
 
 ```jsonc
-{ "id": 13, "view": "breadboard", "at": [0, -1100], "size": [2200, 600], "text": "Hello" }
+{ "id": 13, "view": "breadboard", "at": [0, -1100], "size": [2200, 600], "text": "Hello",
+  "hidden": false, "layer": 0 }
+// hidden: Layers panel eye (optional).
+// layer: stack slot relative to the component levels of its view. 0 = under every
+// component, k = between level k-1 and level k, levelCount = above every component.
 ```
+
+Notes and annotations are layers too: each one can be selected, hidden and moved
+front/back from the Layers panel. `layer` places it between component levels, so a
+text box can sit above one component and below the next; within one slot the array
+order decides (later entries draw nearer the front, and annotations draw over notes).
+Wires stay above everything. Boards and breadboards are the backdrop: decorations with
+`layer: 0` already sit above them. On the PCB view the board draws through copper, pad
+and silk passes, so markup there only has the under-the-board (`0`) and above-the-board
+(`>= 1`) choice.
+
+## Annotations
+
+Markup drawn over the design: rectangles, lines, circles, text and pictures.
+Annotations are **never** electrical — they are not connected, simulated, routed,
+checked by DRC or written to a netlist, Gerber or BOM — so a circle drawn around
+a pin creates no net.
+
+```jsonc
+{
+  "id": 21,
+  "view": "schematic",             // breadboard | schematic | pcb
+  "kind": "rect",                  // rect | line | circle | text | image
+  // rect/line: start and end point. circle: centre and a point on the circle.
+  // text and image: top-left corner and the box size (b is a size, not a point).
+  "a": [200, 1200],
+  "b": [1600, 2400],
+  "stroke": "#787c82",             // default: neutral grey
+  "fill": "#fff6b0",               // optional: text/backdrop background
+  "dashed": true,
+  "widthStep": 0,                  // 0 thin, 1 medium, 2 thick, 3 extra thick
+  "text": "check the polarity",    // kind == "text"
+  "textSize": 108,                 // world units, as for notes
+  "image": "3b1f…d9c4",            // kind == "image": key into "images"
+  "rotation": 20,                  // kind == "image": degrees, clockwise about the centre
+  "framed": true,                  // kind == "image": draw a border (stroke/widthStep/dashed)
+  "hidden": false,                 // hidden by the Layers panel
+  "layer": 0                       // stack slot, as for notes
+}
+```
+
+An unknown `kind` is skipped on load (with a log line) and the rest of the file
+still opens. Version 1 files have no `annos` field at all: they load with an
+empty list.
+
+## Pictures (`images`)
+
+An image annotation keeps only a **content key**; the bytes live once in the
+top-level `images` object, so the same picture placed ten times is stored once:
+
+```jsonc
+"images": {
+  "3b1f…d9c4": {                    // SHA-1 of the bytes, lowercase hex
+    "mime": "image/png",            // image/png | image/jpeg | image/gif | image/bmp |
+                                    // image/webp | image/vnd.adobe.photoshop |
+                                    // image/x-tga | image/svg+xml
+    "w": 640, "h": 480,             // intrinsic pixels; SVG: its own width/viewBox size
+    "data": "iVBORw0KGgo…"          // the encoded bytes, base64, exactly as imported
+  }
+}
+```
+
+Only entries an annotation still refers to are written, and an `images` object
+with no users is left out entirely: deleting an annotation drops its picture from
+the next save. The key is a hash, so the content is immutable — loading a file
+keeps the pictures already in memory and adds the ones it brings.
+
+Pictures are **not** part of undo snapshots (they would multiply the memory of the
+150-step undo stack) and are **not** part of share links (`#d=…`): the bytes would
+push a URL far past what browsers and chat apps accept. A design shared by link
+therefore shows its markup but not its pictures; save it as a `.dez` file to carry
+them along.
+
+A picture gets into a design from the toolbar's Picture button, Edit ▸ Add
+Annotation ▸ Picture…, `Ctrl+V` with a picture on the system clipboard, or by
+dropping a file on the window. The same bytes always produce the same key, so
+copying an annotation through the internal clipboard carries one copy of the
+picture, and pasting it again adds nothing to the file.
+
+Supported formats and limits (sniffed from the bytes, never from the file name):
+
+| Format | Read as | Notes |
+| --- | --- | --- |
+| PNG | `image/png` | keeps the original bytes unless it is scaled |
+| JPEG | `image/jpeg` | |
+| GIF | `image/gif` | first frame only |
+| BMP | `image/bmp` | |
+| WebP | `image/webp` | lossy, lossless and alpha (libwebp decoder) |
+| PSD | `image/vnd.adobe.photoshop` | flattened composite (stb_image) |
+| TGA | `image/x-tga` | no magic number: recognised by name only |
+| SVG | `image/svg+xml` | kept as text and rasterized on demand |
+
+* at most **20 MB** of encoded bytes per picture;
+* at most **64 megapixels** decoded on import (enough for a 48–50 MP phone photo,
+  which is then scaled down; a picture whose *encoded* size is small but whose
+  bitmap would be huge is refused instead of allocated). Pictures stored in a file
+  are at most 4096 px on a side, so drawing never decodes more than that;
+* at most **4096 px** on the longest side. A bigger bitmap is scaled down and
+  re-encoded in place — PNG while it has transparency, JPEG (quality 90)
+  otherwise — and `note` on import says so. If it is still over 20 MB after that,
+  the import is refused;
+* SVG markup may be at most **5 MB**, and a rasterized SVG never exceeds 4096 px.
+* Not supported: AVIF, HEIC/HEIF, JPEG XL, animated GIF beyond the first frame and
+  compressed SVG (`.svgz`) — unzip it first.
 
 ## Part definitions (`library`, `.dezpart`)
 
 The `library` array holds one definition per part type used. A `.dezpart` file
-holds a single definition:
+holds a single definition; the model format (metadata, datasheet, tags,
+silkscreen, the user library and the MCP tools that manage it) is documented in
+[PART_MODELS.md](PART_MODELS.md):
 
 ```jsonc
-{ "format": "designElectronics-part", "version": 1, "part": { ...definition... } }
+{ "format": "designElectronics-part", "version": 2,
+  "meta": { "id": "my_sensor", "name": "My Sensor", "datasheet": "https://…" },
+  "part": { ...definition... } }
 ```
+
+Older files with only `"part"` (version 1), and bare definitions, still load.
 
 A definition:
 

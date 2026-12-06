@@ -129,6 +129,31 @@ float Gfx::textWidth(const std::string& s, float px, FontFace face) {
     return (float)w;
 }
 
+namespace {
+size_t utf8Len(const std::string& s, size_t i) {
+    unsigned char c = (unsigned char)s[i];
+    size_t n = c < 0x80 ? 1 : (c >> 5) == 0x6 ? 2 : (c >> 4) == 0xE ? 3 : (c >> 3) == 0x1E ? 4 : 1;
+    return std::min(n, s.size() - i);
+}
+}  // namespace
+
+// From LeonhardtHUST's fork: binary search on whole codepoints.
+std::string Gfx::ellipsize(const std::string& s, float px, float maxW, FontFace face) {
+    if (s.empty() || textWidth(s, px, face) <= maxW) return s;
+    static const char* kEll = "\xE2\x80\xA6";  // …
+    std::vector<size_t> start;                 // byte offset of every codepoint
+    for (size_t i = 0; i < s.size(); i += utf8Len(s, i)) start.push_back(i);
+    size_t lo = 0, hi = start.size();          // the number of codepoints that fit
+    while (lo < hi) {
+        size_t mid = (lo + hi + 1) / 2;
+        std::string cand = s.substr(0, mid < start.size() ? start[mid] : s.size());
+        cand += kEll;
+        if (textWidth(cand, px, face) <= maxW) lo = mid;
+        else hi = mid - 1;
+    }
+    return s.substr(0, lo < start.size() ? start[lo] : s.size()) + kEll;
+}
+
 float Gfx::text(Vec2 pos, const std::string& s, float px, uint32_t col, int align, FontFace face, float angleDeg) {
     if (s.empty() || px < 3.5f || (col & 0xFF) == 0) return 0;
     if (px > 600) px = 600;
@@ -175,6 +200,29 @@ void Gfx::setClip(const Rect* r) {
     if (!r) { SDL_SetRenderClipRect(r_, nullptr); return; }
     SDL_Rect c{(int)std::floor(r->x), (int)std::floor(r->y), (int)std::ceil(r->w), (int)std::ceil(r->h)};
     SDL_SetRenderClipRect(r_, &c);
+}
+
+void Gfx::pushClip(const Rect& r) {
+    SDL_Rect current{};
+    bool enabled = SDL_RenderClipEnabled(r_) && SDL_GetRenderClipRect(r_, &current);
+    Rect prev((float)current.x, (float)current.y, (float)current.w, (float)current.h);
+    bool had = enabled && current.w > 0 && current.h > 0;
+    savedClips_.push_back({prev, had});
+    Rect c = r;
+    if (had) {
+        float x0 = std::max(prev.x, r.x), y0 = std::max(prev.y, r.y);
+        float x1 = std::min(prev.r(), r.r()), y1 = std::min(prev.b(), r.b());
+        c = Rect(x0, y0, std::max(0.f, x1 - x0), std::max(0.f, y1 - y0));
+    }
+    setClip(&c);
+}
+
+void Gfx::popClip() {
+    if (savedClips_.empty()) return;
+    SavedClip saved = savedClips_.back();
+    savedClips_.pop_back();
+    if (saved.on) setClip(&saved.r);
+    else setClip(nullptr);
 }
 
 void Gfx::vtx(Vec2 p, uint32_t c) {
@@ -384,5 +432,19 @@ void Gfx::radialGlow(Vec2 c, float r, uint32_t col) {
     for (int i = 0; i < n; i++) {
         float a0 = (float)i / n * 2 * (float)M_PI, a1 = (float)(i + 1) / n * 2 * (float)M_PI;
         tri(c, c + Vec2(std::cos(a0), std::sin(a0)) * r, c + Vec2(std::cos(a1), std::sin(a1)) * r, col, t, t);
+    }
+}
+
+void Gfx::image(SDL_Texture* tex, Rect dst, float angleDeg, uint32_t tint) {
+    if (!tex || !r_ || dst.w <= 0 || dst.h <= 0 || (tint & 0xFF) == 0) return;
+    flush();  // the texture draw is not part of the batching above it
+    SDL_SetTextureColorMod(tex, (Uint8)(tint >> 24), (Uint8)(tint >> 16), (Uint8)(tint >> 8));
+    SDL_SetTextureAlphaMod(tex, (Uint8)tint);
+    SDL_FRect d{std::round(dst.x), std::round(dst.y), dst.w, dst.h};
+    if (angleDeg == 0) {
+        SDL_RenderTexture(r_, tex, nullptr, &d);
+    } else {
+        SDL_FPoint center{d.w / 2, d.h / 2};  // rotate about the middle of the target box
+        SDL_RenderTextureRotated(r_, tex, nullptr, &d, angleDeg, &center, SDL_FLIP_NONE);
     }
 }

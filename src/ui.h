@@ -17,6 +17,7 @@ struct Input {
     bool released = false;   // went up this frame
     bool rightPressed = false;
     bool middleDown = false, rightDown = false;
+    bool middlePressed = false;  // middle button went down this frame
     bool doubleClick = false;
     float wheelX = 0, wheelY = 0;
     bool touch = false;      // last pointer event came from a touchscreen
@@ -25,6 +26,7 @@ struct Input {
     std::vector<SDL_Keycode> keys;
     SDL_Keymod mods = 0;
     Vec2 pressPos;
+    uint32_t pressSerial = 0;
     Uint64 pressTime = 0;
     // pinch gesture (two fingers)
     bool pinching = false;
@@ -35,7 +37,7 @@ struct Input {
     bool cmd() const { return (mods & (SDL_KMOD_CTRL | SDL_KMOD_GUI)) != 0; }
     bool shift() const { return (mods & SDL_KMOD_SHIFT) != 0; }
     void endFrame() {
-        pressed = released = rightPressed = doubleClick = false;
+        pressed = released = rightPressed = doubleClick = middlePressed = false;
         wheelX = wheelY = 0;
         wheelPrecise = false;
         text.clear();
@@ -91,7 +93,7 @@ struct CodeEditorState {
 // Platform text editing. The web build sets these to overlay a real <input>/<textarea> on the
 // focused field, which brings the phone's keyboard, cursor handles and cut/copy/paste.
 struct NativeTextEdit {
-    void (*begin)(Rect r, const std::string& text, bool multiline, float px) = nullptr;
+    void (*begin)(Rect r, const std::string& text, bool multiline, float px, bool selectAll) = nullptr;
     void (*place)(Rect r) = nullptr;               // keep it over the field (sheets scroll, layouts change)
     void (*setText)(const std::string& text) = nullptr;
     int (*poll)(std::string& text) = nullptr;      // current text; returns 0 editing, 1 Enter, 2 Escape, 3 lost focus
@@ -118,8 +120,12 @@ public:
 
     // Is the pointer free for this widget (not blocked by a popup/dialog/capture)?
     bool interactive(Rect r) const;
-    bool hovered(Rect r) const { return interactive(r) && r.contains(in->mouse); }
+    // The single rect-hit test every widget uses. While a dialog is up nothing behind
+    // it is hot, even for the code paths that read the pointer directly.
+    bool hotRect(Rect r) const;
+    bool hovered(Rect r) const { return hotRect(r); }
     bool blocking() const { return !menus_.empty() || !dialogs_.empty() || (!sheets_.empty() && !inSheet_); }
+    bool hasDialog() const { return !dialogs_.empty(); }
     bool overBlocking(Vec2 p) const;
     bool editingText() const { return focus_ != 0; }
 
@@ -130,7 +136,10 @@ public:
     // Multi-line, word-wrapping box that edits `value` live. Returns true when Enter is pressed (Shift+Enter = new line).
     // `padRight` keeps text clear of buttons drawn inside the box.
     bool textArea(const std::string& id, Rect r, std::string& value, const std::string& placeholder = "", float padRight = 0);
-    bool comboField(const std::string& id, Rect r, std::string& value, const std::vector<std::string>& options, bool editable);
+    // `display` maps an option value to the text shown; values themselves are data
+    // (saved in .dez, matched by the simulator) and are never changed.
+    bool comboField(const std::string& id, Rect r, std::string& value, const std::vector<std::string>& options, bool editable,
+                    const std::function<std::string(const std::string&)>& display = {});
     bool checkbox(const std::string& id, Rect r, const std::string& label, bool& v);
     // Multi-line code editor (code_editor.cpp). Returns true when `text` changed.
     bool codeEditor(const std::string& id, Rect r, std::string& text, CodeEditorState& st, int execLine = 0, int errorLine = 0,
@@ -158,15 +167,22 @@ public:
     void closeSheet() { sheets_.clear(); }
     bool sheetOpen(const std::string& id = "") const { return !sheets_.empty() && (id.empty() || sheets_.back().id == id); }
     void clearFocus();
+    void focusField(const std::string& id, bool selectAll);
+    void cancelPendingFocus() { pendingFocus_ = 0; pendingSelectAll_ = false; }
+    bool fieldFocused(const std::string& id) const;
 
     bool hasMenu() const { return !menus_.empty(); }
+    Rect menuBoundsForTest() const { return menus_.empty() ? Rect{} : menus_.front().rect; }
+    float menuScrollForTest() const { return menus_.empty() ? 0.f : menus_.front().scroll; }
+    float menuMaxScrollForTest() const;
 
 private:
-    struct Menu { Rect rect; std::vector<MenuItem> items; int open = -1; };
+    struct Menu { Rect rect; std::vector<MenuItem> items; int open = -1; float scroll = 0; uint32_t openSerial = 0; };
     struct Dialog { std::string title; std::vector<std::string> lines; std::vector<DialogButton> buttons; };
     struct Sheet { std::string id, title; float w, h; std::function<void(Rect)> draw; };
     std::vector<Sheet> sheets_;
     bool inSheet_ = false;
+    bool inDialogs_ = false;  // true while drawDialogs() draws: the dialog's own widgets work
     void drawSheet();
     std::vector<Menu> menus_;
     std::vector<Dialog> dialogs_;
@@ -179,13 +195,17 @@ private:
 
     size_t focus_ = 0;
     std::string editBuf_;
-    size_t caret_ = 0;
+    size_t caret_ = 0, anchor_ = 0;
+    size_t pendingFocus_ = 0;
+    bool pendingSelectAll_ = false, fieldDragging_ = false;
+    float fieldScrollX_ = 0;
+    int fieldFirstLine_ = 0;
+    bool eraseFieldSelection();
+    void fieldPointer(size_t position);
+    bool fieldKey(SDL_Keycode key, bool multiline);
     bool nativeOn_ = false, focusSeen_ = false;  // focused field is edited by `native`; drawn this frame
     std::vector<NativeTextEdit::Field> fieldRects_;
     void startEditing(Rect r, Rect box, bool multiline, float px);
-    size_t selAnchor_ = 0;   // textArea selection runs from selAnchor_ to caret_
-    bool selDrag_ = false;
-    int areaFirst_ = 0;      // textArea: first visible wrapped line
     size_t pressedId_ = 0;
     bool menuJustOpened_ = false;
     std::string pendingCombo_;
@@ -206,6 +226,13 @@ private:
     Rect menuRect(Rect anchor, const std::vector<MenuItem>& items, bool above, bool side) const;
 };
 
-std::vector<std::string> wrapText(Gfx& g, const std::string& t, float px, float width);
+std::vector<std::string> wrapText(Gfx& g, const std::string& t, float px, float width, FontFace face = FONT_UI);
 // One line of `t` that fits `width`, ending in "…" when cut. Binary search: ~10 measurements however long `t` is.
 std::string elideText(Gfx& g, const std::string& t, float px, float width, FontFace face = FONT_UI);
+
+struct TooltipLayout {
+    Rect bounds;
+    std::vector<std::string> lines;
+    float fontSize = 0, lineHeight = 0, padding = 0;
+};
+TooltipLayout layoutTooltip(Gfx& g, const std::string& text, Vec2 pointer, Rect viewport, float scale);

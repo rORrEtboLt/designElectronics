@@ -2,6 +2,40 @@ Free, open-source electronics design for desktop and phone: breadboard, schemati
 
 📖 **Documentation:** https://rorretbolt.github.io/designElectronics/ · 🌐 **Try it in your browser:** https://rorretbolt.github.io/designElectronics/#app
 
+## What's new in 0.3.0
+
+**Wiring**
+- Click a pin to start a wire, click to add corners, click a pin to finish. Wires run at right angles and snap to the nearest pin, which shows its name.
+- Ground wires start black, supply wires red; 0–9 recolours selected wires (resistor colour code).
+- Drag a straight run to slide it; middle-click a wire to add or remove a bend point. Tidy right-angle routing around parts in every view.
+
+**Drawing and pictures**
+- Rectangles, lines, circles, text and text boxes on the canvas, with stroke widths and dashed lines. Paste, drop or insert PNG, JPEG, GIF, BMP, WebP, PSD or SVG pictures.
+- Notes and drawings take a place in the layer stack between parts. Markup never reaches the netlist, simulation or Gerbers.
+
+**Parts**
+- Import a `.fzpz` part file as a new part, or give an existing part its breadboard drawing while it keeps its simulation, schematic and footprint.
+- Personal part library: custom parts are available in every design.
+- New: 74HC03, CD40192, HG5532, drone parts (LiPo, ESC, brushless motor, flight-controller chips), SMD packages.
+
+**Layers and stack**
+- Reorder and group parts; notes and drawings have their own rows with a hide toggle.
+
+**Tools and settings**
+- Tools ▸ Resistor Color Code calculator, also in the Inspector.
+- Tools ▸ Simulation: start, restart and a details sheet. Optional ngspice analysis on desktop.
+- View ▸ Settings: change 16 shortcuts and the mouse buttons, and the interface text size (12–20 pt).
+- Tap Space to rotate a part in the schematic. Tooltips wrap.
+
+**AI**
+- MCP attaches to the design open in the app, so changes appear live and can be undone.
+- Living specs and what-if checks over tolerances; `look` returns a picture of a view; the AI chat scrolls and no longer freezes.
+
+**Other**
+- Help ▸ About ▸ Licences lists every third-party component and its licence.
+- Windows builds ship the SDL runtime files; SPICE export fixes; phone fixes for dragging parts and editing text.
+- Drawing tools, Settings, the stack and more were contributed by [LeonhardtHUST](https://github.com/LeonhardtHUST).
+
 ## What's new in 0.2.1
 
 - **AI tab — build circuits by chatting.** Describe a circuit and the AI tool you already have (**Claude Code**; Codex and Gemini CLI experimental; or any custom command) builds it live in the open design: parts, breadboard placement, wiring, Arduino sketches and a simulation check. Every change is undoable, the agent may only use designElectronics' tools, and it runs on your own AI account.

@@ -95,6 +95,11 @@ jobs:
         shell: bash
         run: python3 tests/agent_bridge_test.py "${{ steps.bin.outputs.exe }}"
 
+      - name: MCP attach test (live app bridge)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: python3 tests/mcp_attach_test.py "${{ steps.bin.outputs.exe }}"
+
       - name: Share link test
         if: runner.os != 'Windows'
         shell: bash
@@ -120,7 +125,7 @@ jobs:
           Copy-Item build/Release/designElectronics.exe $d
           Copy-Item assets/fonts/* "$d/assets/fonts"
           Copy-Item examples/*.dez "$d/examples"
-          Copy-Item README.md, LICENSE $d
+          Copy-Item README.md, LICENSE, THIRD_PARTY_NOTICES.md $d
           Compress-Archive -Path $d -DestinationPath "dist/${{ matrix.asset }}"
 
       - name: Package (Linux)
@@ -132,7 +137,7 @@ jobs:
           cp assets/fonts/* "$d/assets/fonts/"
           cp examples/*.dez "$d/examples/"
           cp assets/icon/icon_256.png "$d/designelectronics.png"
-          cp platform/linux/designelectronics.desktop platform/linux/designelectronics-mime.xml README.md LICENSE "$d/"
+          cp platform/linux/designelectronics.desktop platform/linux/designelectronics-mime.xml README.md LICENSE THIRD_PARTY_NOTICES.md "$d/"
           tar -C dist -czf "dist/${{ matrix.asset }}" designElectronics
 
       - uses: actions/upload-artifact@v4
@@ -141,10 +146,48 @@ jobs:
           path: dist/${{ matrix.asset }}
           if-no-files-found: error
 
+  mobile:
+    # Compile checks so a change can't break the phone builds unnoticed. The apps
+    # themselves are built and signed locally (docs/BUILDING.md).
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: iOS
+            os: macos-15
+          - name: Android
+            os: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch SDL3 and SDL3_ttf sources
+        shell: bash
+        run: |
+          git clone --depth 1 -b "$SDL_BRANCH" https://github.com/libsdl-org/SDL.git external/SDL
+          git clone --depth 1 --recursive -b "$SDL_TTF_BRANCH" https://github.com/libsdl-org/SDL_ttf.git external/SDL_ttf
+
+      - name: Build for the iOS simulator
+        if: matrix.name == 'iOS'
+        run: |
+          cmake -S . -B build-ios -G Xcode -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 -DDE_VENDOR_SDL=ON
+          xcodebuild -project build-ios/designElectronics.xcodeproj -target designElectronics \
+            -configuration Release -sdk iphonesimulator -arch arm64 CODE_SIGNING_ALLOWED=NO build -quiet
+
+      - name: Build the Android library (arm64-v8a)
+        if: matrix.name == 'Android'
+        run: |
+          cmake -S . -B build-android -G Ninja -DCMAKE_BUILD_TYPE=Release -DDE_VENDOR_SDL=ON \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_LATEST_HOME/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24
+          cmake --build build-android --parallel
+          test -f build-android/libmain.so
+
   release:
     name: Publish release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, mobile]
     runs-on: ubuntu-latest
     permissions:
       contents: write
