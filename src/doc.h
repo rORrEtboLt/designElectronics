@@ -84,6 +84,9 @@ struct Note {
     Vec2 size{1500, 800};
     std::string text;
     bool hidden = false;  // hidden in the Layers panel; the design keeps the note
+    // Stack slot relative to the component levels of its view: 0 = under every component,
+    // k = between level k-1 and level k, levelCount() = above every component.
+    int layer = 0;
 };
 
 struct DesignRules {
@@ -170,6 +173,8 @@ public:
     bool canMoveNote(int id, int dir) const;
     bool moveAnno(int id, int dir);
     bool canMoveAnno(int id, int dir) const;
+    // Number of component levels in a view (a group is one level, boards excluded).
+    int levelCount(int view) const;
 
     PartInst& addPart(const std::string& type, const Props& props, Vec2 posAllViews);
     void removePart(int id);
