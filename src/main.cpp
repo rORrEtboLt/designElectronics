@@ -57,6 +57,9 @@ void annoTests(int& failures);
 void hierarchyTests(int& failures);
 void hitTests(int& failures);
 void configTests(int& failures);
+void tooltipTests(int& failures);
+void simulationMenuTests(int& failures);
+void schematicLabelTests(int& failures);
 void toolTests(int& failures);
 void keyTests(int& failures);
 void textSelectionTests(int& failures);
@@ -1125,7 +1128,7 @@ void colorCodeTests(int& failures) {
     }
     {
  App app;
-        check(!App::toolList().empty() && app.toolsMenu().size() == App::toolList().size(), "the tools menu lists every tool", failures);
+        check(!App::toolList().empty() && app.toolsMenu().size() >= App::toolList().size(), "the tools menu lists every tool", failures);
     }
 }
 #if DE_NGSPICE_DESKTOP  // the ngspice backend is desktop only (no shared libraries in a browser)
@@ -1585,6 +1588,97 @@ void imageAnnoTests(int& failures) {
     }
 }
 
+void tooltipTests(int& failures) {
+    printf("Wrapped tooltips\n");
+    Gfx graphics;
+    std::string description;
+    for (int repeat = 0; repeat < 9; ++repeat) description += "GPIO5=BLINK:500 (500 ms), GPIO18=PWM:30 (30%). ";
+    auto wide = layoutTooltip(graphics, description, {2500, 1320}, Rect(0, 0, 2560, 1410), 1.75f);
+    check(wide.bounds.w <= 420 * 1.75f + 1 && wide.lines.size() > 1,
+          "long descriptions use a bounded multi-line tooltip", failures);
+    std::string joined;
+    for (const auto& line : wide.lines) joined += line;
+    check(joined.find("GPIO5=BLINK:500") != std::string::npos && joined.find("GPIO18=PWM:30") != std::string::npos &&
+              joined.find("(30%).") != std::string::npos,
+          "wrapping retains GPIO identifiers, timing and duty values", failures);
+    bool contained = true;
+    for (float scale : {1.f, 1.75f, 2.5f}) {
+        for (Vec2 pointer : {Vec2(0, 0), Vec2(360, 0), Vec2(0, 480), Vec2(360, 480)}) {
+            auto layout = layoutTooltip(graphics, description, pointer, Rect(0, 0, 360, 480), scale);
+            contained = contained && layout.bounds.x >= 0 && layout.bounds.y >= 0 &&
+                        layout.bounds.r() <= 360.1f && layout.bounds.b() <= 480.1f;
+        }
+    }
+    check(contained, "tooltip placement stays inside narrow windows at every corner", failures);
+    auto shortTip = layoutTooltip(graphics, "BB1.T1.j1", {50, 50}, Rect(0, 0, 800, 600), 1);
+    check(shortTip.lines.size() == 1 && shortTip.lines[0] == "BB1.T1.j1",
+          "short tooltips remain compact single-line labels", failures);
+    check(layoutTooltip(graphics, "", {}, Rect(0, 0, 800, 600), 1).lines.empty(),
+          "empty tooltips produce no popup", failures);
+}
+
+void simulationMenuTests(int& failures) {
+    printf("Simulation tools menu\n");
+    App app;
+    app.scratchSession = true;
+    auto findSimulation = [&]() {
+        for (const auto& entry : app.toolsMenu()) if (entry.label == std::string("Simulation")) return entry;
+        return MenuItem{};
+    };
+    auto simulation = findSimulation();
+    check(simulation.children.size() == 3 && simulation.children[0].label == std::string("Start Simulator"),
+          "Tools groups start, restart and details under Simulation", failures);
+    if (simulation.children.size() != 3) return;
+    check(!simulation.children[1].enabled, "restart is unavailable before simulation starts", failures);
+    simulation.children[0].action();
+    check(app.simOn && findSimulation().children[0].label == std::string("Stop Simulator"),
+          "the Tools start command updates the shared simulation state", failures);
+    std::string saved = app.doc.serialize(true);
+    size_t undoDepth = app.undoStack.size();
+    app.sim.time = 3;
+    app.sim.warnings = {"old warning"};
+    app.simPressed.insert(1);
+    app.simPressedLast.insert(1);
+    app.serialLog[1] = "old serial";
+    app.simNotesOpen = true;
+    app.view = PCB;
+    findSimulation().children[1].action();
+    check(app.simOn && app.view == BB && app.sim.time == 0 && app.sim.warnings.empty() &&
+              app.simPressed.empty() && app.simPressedLast.empty() && app.serialLog.empty() && !app.simNotesOpen,
+          "restart clears transient state and returns PCB simulation to breadboard", failures);
+    check(app.doc.serialize(true) == saved && app.undoStack.size() == undoDepth,
+          "simulation restart does not change the project or undo history", failures);
+    findSimulation().children[2].action();
+    check(app.ui.sheetOpen("simulation-details"), "Tools opens the read-only simulation details sheet", failures);
+    app.ui.closeSheet();
+    findSimulation().children[0].action();
+    check(!app.simOn, "the same Tools command stops an active simulation", failures);
+    app.readOnly = true;
+    check(!findSimulation().children[0].enabled, "editing-only Tools commands are disabled in read-only views", failures);
+    bool inRouting = false;
+    for (const auto& entry : app.routingMenu())
+        if (entry.label == std::string("Start Simulator") || entry.label == std::string("Stop Simulator")) inRouting = true;
+    check(!inRouting, "Routing no longer contains unrelated simulation commands", failures);
+}
+
+void schematicLabelTests(int& failures) {
+    printf("Schematic model labels\n");
+    Document document;
+    int logic = document.addPart("74hc00", {}, {0, 0}).id;
+    const PartInst* chip = document.part(logic);
+    check(chip->schematicLabel() == chip->label, "a model already printed in the symbol is not repeated above it", failures);
+    int resistor = document.addPart("resistor", {{"resistance", "4.7kΩ"}}, {6000, 0}).id;
+    check(document.part(resistor)->schematicLabel().find("4.7kΩ") != std::string::npos,
+          "passive values remain alongside their schematic references", failures);
+    Connectivity connectivity;
+    connectivity.build(document);
+    std::string svg = exportSvg(document, connectivity, SCH);
+    size_t models = 0, offset = 0;
+    while ((offset = svg.find("74HC00", offset)) != std::string::npos) { ++models; offset += 6; }
+    check(models == 1 && svg.find("4.7kΩ") != std::string::npos,
+          "schematic SVG export also contains each model once and keeps passive values", failures);
+}
+
 int selftest() {
     int failures = 0;
     SDL_Environment* env = SDL_GetEnvironment();
@@ -1714,6 +1808,9 @@ int selftest() {
     inlineAnnoTests(failures);
     textModeTests(failures);
     menuTests(failures);
+    tooltipTests(failures);
+    simulationMenuTests(failures);
+    schematicLabelTests(failures);
     configTests(failures);
     toolTests(failures);
     shapeToolTests(failures);
@@ -3333,6 +3430,10 @@ SDL_AppResult SDL_AppInit(void** appstate, int argc, char** argv) {
         else if (g_shot.sheet == "embed") g_app->openEmbedSheet();
         else if (g_shot.sheet == "video") g_app->openVideoSheet();
         else if (g_shot.sheet == "colorcode") g_app->openColorCodeTool();
+        else if (g_shot.sheet == "settings") g_app->openSettingsSheet();
+        else if (g_shot.sheet == "about") g_app->showAbout();
+        else if (g_shot.sheet == "licenses") openSourceLicenses(g_app->ui);
+        else if (g_shot.sheet == "simulation") g_app->openSimulationDetails();
         else if (g_shot.sheet == "upload")
             for (auto& p : g_app->doc.parts)
                 if (p.def->sim == "board") { g_app->openUploadSheet(p.id); break; }
@@ -3393,7 +3494,7 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
             if (g_shot.drawer == "layers-tab") app->rightTab = 1;
             if (g_shot.drawer == "ai-tab") app->rightTab = 2;
             if (!g_shot.menu.empty()) {
-                std::vector<MenuItem> m = g_shot.menu == "file" ? app->fileMenu() : g_shot.menu == "view" ? app->viewMenu() : app->allMenus();
+                std::vector<MenuItem> m = g_shot.menu == "file" ? app->fileMenu() : g_shot.menu == "view" ? app->viewMenu() : g_shot.menu == "tools" ? app->toolsMenu() : app->allMenus();
                 app->ui.openMenu(Rect(60 * app->ui.s, 8 * app->ui.s, 40 * app->ui.s, 36 * app->ui.s), m);
             }
         }
@@ -3415,9 +3516,9 @@ SDL_AppResult SDL_AppIterate(void* appstate) {
                 e.wheel.windowID = wid; e.wheel.y = ev.x; e.wheel.x = 0; e.wheel.integer_y = (int)ev.x;
                 e.wheel.mouse_x = g_lastMouse.x; e.wheel.mouse_y = g_lastMouse.y;
                 e.wheel.direction = SDL_MOUSEWHEEL_NORMAL;
-            } else if (ev.type == 'k') {
-                e.type = SDL_EVENT_KEY_DOWN;
-                e.key.windowID = wid; e.key.key = (SDL_Keycode)ev.x; e.key.mod = (SDL_Keymod)ev.y; e.key.down = true;
+            } else if (ev.type == 'k' || ev.type == 'K') {  // K: key up
+                e.type = ev.type == 'k' ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+                e.key.windowID = wid; e.key.key = (SDL_Keycode)ev.x; e.key.mod = (SDL_Keymod)ev.y; e.key.down = ev.type == 'k';
             } else if (ev.type == 'w') {
                 // Wheel notches in y, at wherever the pointer last was.
                 e.type = SDL_EVENT_MOUSE_WHEEL;

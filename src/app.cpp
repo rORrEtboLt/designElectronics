@@ -679,6 +679,7 @@ std::vector<std::string> App::shortcutLines() const {
                           "0–9 with wires selected — breadboard wire colour (0 black, 1 brown, 2 red … 9 white)",
                           "Click a dashed ratsnest line to turn it into a wire or trace.",
                           "Touch: one finger pans empty space, two fingers pinch-zoom, long-press for the context menu.",
+                          "Schematic: tap Space to rotate the selected part (Shift+Space the other way); Space+drag still pans.",
                           "Shortcuts and mouse buttons can be changed in View ▸ Settings…"})
         lines.push_back(l);
     return lines;
@@ -702,6 +703,14 @@ void App::loadBindings() {
             continue;
         }
         binds.chord[i] = c;
+    }
+    if (settingsGet("shortcut.tool_wire", "\x01") == "\x01") {
+        for (int i = 0; i < kActionCount; i++) {
+            if (i != (int)Action::ToolWire && binds.chord[i] == binds.chord[(int)Action::ToolWire]) {
+                binds.chord[(int)Action::ToolWire] = {};
+                break;
+            }
+        }
     }
     static const char* slots[kMouseSlots] = {"mouse.middle", "mouse.right", "mouse.space_left"};
     for (int i = 0; i < kMouseSlots; i++) {
@@ -727,6 +736,8 @@ void App::applyBinding(Action a, const KeyChord& c, int conflictAction) {
 
 // Runs one table action. An action that does not apply is a no-op.
 void App::runAction(Action a) {
+    if (readOnly && a != Action::Copy && a != Action::ViewBB && a != Action::ViewSCH && a != Action::ViewPCB) return;
+    if (view == SCH && tool == TOOL_WIRE && annoDrawing && a != Action::ToolWire) cancelAnnoTool();
     switch (a) {
         case Action::Undo: undo(); break;
         case Action::Redo: redo(); break;
@@ -1217,12 +1228,22 @@ void App::toggleSim() {
 void App::setView(int v) {
     if (v == view) return;
     if (drag == DRAG_ROUTE) cancelRoute();
+    cancelAnnoTool();
     view = v;
     ui.clearFocus();
     ui.closeMenus();
 }
 
 void App::handleShortcuts() {
+    if (readOnly || ui.editingText() || ui.blocking()) {
+        spaceRotatePending = false;
+        return;
+    }
+    if (in.pressed || in.down || in.middleDown || in.rightDown || drag != DRAG_NONE) spaceRotatePending = false;
+    if (spaceRotatePending && !spaceDown) {
+        spaceRotatePending = false;
+        if (view == SCH && tool == TOOL_SELECT) rotateSelection(spaceRotateDirection);
+    }
     bool c = in.cmd(), sh = in.shift();
     // Keys that mean something else right now come before the rebindable table:
     // a wire being routed, wire colours, and copy / select-all in the AI chat.
@@ -1251,7 +1272,27 @@ void App::handleShortcuts() {
     // table are gone from the fallback switch below.
     int act = actionFor(binds, in);
     if (act >= 0) {
+        spaceRotatePending = false;
         runAction((Action)act);
+        return;
+    }
+    // Schematic: a tap on Space rotates the selection (Space+drag still pans).
+    if (view == SCH && tool == TOOL_SELECT && !selParts.empty() && in.key(SDLK_SPACE) &&
+        !c && !(in.mods & SDL_KMOD_ALT) && !in.down && !in.pressed && drag == DRAG_NONE &&
+        binds.chord[(int)Action::Rotate] == defaultBindings().chord[(int)Action::Rotate]) {
+        bool canRotate = false;
+        for (int id : selParts) {
+            const PartInst* part = doc.part(id);
+            if (part && part->inView(view) && !part->def->isBoard && !part->locked) canRotate = true;
+        }
+        if (canRotate) {
+            spaceRotatePending = true;
+            spaceRotateDirection = sh ? -1 : 1;
+            if (!spaceDown) {
+                spaceRotatePending = false;
+                rotateSelection(spaceRotateDirection);
+            }
+        }
         return;
     }
     for (auto k : in.keys) {
@@ -1303,6 +1344,8 @@ void App::handleShortcuts() {
 // ---------------------------------------------------------------------------
 
 SDL_AppResult App::event(const SDL_Event& e) {
+    if (ui.editingText() || ui.blocking() || readOnly || e.type == SDL_EVENT_WINDOW_FOCUS_LOST ||
+        e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_FINGER_DOWN) spaceRotatePending = false;
     float density = win ? SDL_GetWindowPixelDensity(win) : 1.f;
     switch (e.type) {
         case SDL_EVENT_WINDOW_FOCUS_GAINED:
@@ -1401,7 +1444,7 @@ SDL_AppResult App::event(const SDL_Event& e) {
             in.text += e.text.text;
             break;
         case SDL_EVENT_KEY_DOWN:
-            in.keys.push_back(e.key.key);
+            if (e.key.key != SDLK_SPACE || !e.key.repeat) in.keys.push_back(e.key.key);
             in.mods = e.key.mod;
             if (e.key.key == SDLK_SPACE && !ui.editingText()) spaceDown = true;
             if (e.key.key == SDLK_AC_BACK) {  // Android back button

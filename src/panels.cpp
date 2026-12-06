@@ -170,11 +170,9 @@ std::vector<MenuItem> App::routingMenu() {
         }),
         item("Design Rules Check (DRC)", [this]() { setView(PCB); runDrc(); }),
         MenuItem::sep(),
-        sub("Active Layer", {item("Top", [this]() { activeLayer = TOP; }, "", true, activeLayer == TOP),
-                             item("Bottom", [this]() { activeLayer = BOTTOM; }, "", true, activeLayer == BOTTOM)}),
-        sub("Trace Width", widths),
-        MenuItem::sep(),
-        item(simOn ? "Stop Simulator" : "Start Simulator", [this]() { toggleSim(); }),
+        sub(std::string("Active Layer"), {item(std::string("Top"), [this]() { activeLayer = TOP; }, "", true, activeLayer == TOP),
+                                              item(std::string("Bottom"), [this]() { activeLayer = BOTTOM; }, "", true, activeLayer == BOTTOM)}),
+        sub(std::string("Trace Width"), widths),
     };
 }
 
