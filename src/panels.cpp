@@ -73,7 +73,7 @@ std::vector<MenuItem> App::fileMenu() {
     };
 #if !defined(SDL_PLATFORM_IOS) && !defined(SDL_PLATFORM_ANDROID)
     m.push_back(MenuItem::sep());
-    m.push_back(item("Quit", [this]() {
+    m.push_back(item("Quit", []() {
         SDL_Event e;
         e.type = SDL_EVENT_QUIT;
         SDL_PushEvent(&e);
@@ -969,7 +969,7 @@ void App::drawToolbar() {
     } else {
         tools.push_back({"t-sim", simOn ? "stop" : "play", simOn ? "Stop" : "Simulate", [this]() { toggleSim(); }, simOn, true, "Run the circuit simulator"});
     }
-    tools.push_back({"t-share", "share", compact ? "Share" : "Export", [this]() {}, false, true, "Save, share and export"});
+    tools.push_back({"t-share", "share", compact ? "Share" : "Export", []() {}, false, true, "Save, share and export"});
 
     float bw = compact ? std::min(66 * s, r.w / (float)tools.size()) : 70 * s;
     float bh = r.h - 8 * s;

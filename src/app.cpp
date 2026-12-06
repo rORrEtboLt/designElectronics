@@ -1013,6 +1013,8 @@ void App::addAnno(AnnoKind kind) {
             a.b = Vec2(1800, 0);
             annoSetText(a, std::string("Double-click to edit this annotation"));
             break;
+        case AnnoKind::Image:  // pictures come from insertImageFile, not here
+            break;
     }
     doc.annos.push_back(a);
     selParts.clear(); selWires.clear(); selNotes.clear();
@@ -1086,7 +1088,7 @@ void App::insertImageDialog() {
     webPickImage();
     return;
 #endif
-    const SDL_DialogFileFilter f[] = {{std::string("Pictures").c_str(), "png;jpg;jpeg;gif;bmp;webp;svg;tga"}};
+    const SDL_DialogFileFilter f[] = {{"Pictures", "png;jpg;jpeg;gif;bmp;webp;svg;tga"}};
     auto* ctx = new DialogCtx{this, [this](const std::string& p) { insertImageFile(p); }, nullptr};
     SDL_ShowOpenFileDialog(dialogCallback, ctx, win, f, 1, documentsDir().c_str(), false);
 }

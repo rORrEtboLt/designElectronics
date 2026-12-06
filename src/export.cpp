@@ -629,7 +629,7 @@ std::string exportNetlistXml(const Document& doc, const Connectivity& conn) {
     return o;
 }
 
-static std::string spiceClean(const std::string& in) {
+[[maybe_unused]] static std::string spiceClean(const std::string& in) {
     std::string out;
     for (unsigned char c : in) out += (std::isalnum(c) || c == '_') ? (char)std::tolower(c) : '_';
     if (out.empty()) out = "n";

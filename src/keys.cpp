@@ -66,15 +66,15 @@ int keyFromToken(const std::string& token) {
 
 std::string labelForKey(int key) {
     if (const NamedKey* n = namedByKey(key)) return n->label;
-    if (key >= SDLK_A && key <= SDLK_Z) return std::string(1, (char)std::toupper(key));
-    if (key >= SDLK_0 && key <= SDLK_9) return std::string(1, (char)key);
+    if (key >= (int)SDLK_A && key <= (int)SDLK_Z) return std::string(1, (char)std::toupper(key));
+    if (key >= (int)SDLK_0 && key <= (int)SDLK_9) return std::string(1, (char)key);
     return "?";
 }
 
 std::string tokenForKey(int key) {
     if (const NamedKey* n = namedByKey(key)) return n->id;
-    if (key >= SDLK_A && key <= SDLK_Z) return std::string(1, (char)std::tolower(key));
-    if (key >= SDLK_0 && key <= SDLK_9) return std::string(1, (char)key);
+    if (key >= (int)SDLK_A && key <= (int)SDLK_Z) return std::string(1, (char)std::tolower(key));
+    if (key >= (int)SDLK_0 && key <= (int)SDLK_9) return std::string(1, (char)key);
     return std::string();
 }
 
@@ -221,7 +221,7 @@ bool chordAllowed(Action a, const KeyChord& c) {
     // Delete/Backspace and the function keys are safe on their own; a bare letter or
     // digit is not, because that is what a bare mouse button would be.
     if (c.key == SDLK_DELETE || c.key == SDLK_BACKSPACE) return true;
-    if (c.key >= SDLK_F1 && c.key <= SDLK_F12) return true;
+    if (c.key >= (int)SDLK_F1 && c.key <= (int)SDLK_F12) return true;
     return false;
 }
 

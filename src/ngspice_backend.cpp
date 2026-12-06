@@ -78,9 +78,9 @@ static int sendData(VecValuesAll* all, int, int, void*) {
 }
 static int controlledExit(int, bool, bool, int, void*) { return 0; }
 static int bgRunning(bool, int, void*) { return 0; }
-static int getVsrc(double* value,double,char*,int,void*) { if(value) *value=0; return 0; }
-static int getIsrc(double* value,double,char*,int,void*) { if(value) *value=0; return 0; }
-static int getSync(double,double* delta,double oldDelta,int,int,int,void*) { if(delta && *delta<=0) *delta=oldDelta; return 0; }
+[[maybe_unused]] static int getVsrc(double* value,double,char*,int,void*) { if(value) *value=0; return 0; }
+[[maybe_unused]] static int getIsrc(double* value,double,char*,int,void*) { if(value) *value=0; return 0; }
+[[maybe_unused]] static int getSync(double,double* delta,double oldDelta,int,int,int,void*) { if(delta && *delta<=0) *delta=oldDelta; return 0; }
 static void* sym(const char* n) {
 #if defined(_WIN32)
  return reinterpret_cast<void*>(GetProcAddress((HMODULE)api.lib,n));
