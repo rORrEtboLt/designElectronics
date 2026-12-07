@@ -1,0 +1,88 @@
+{
+  "$schema": "https://fundingjson.org/schema/v1.1.0.json",
+  "version": "v1.1.0",
+  "entity": {
+    "type": "organisation",
+    "role": "owner",
+    "name": "Treant Private Limited",
+    "email": "hello@treantlabs.com",
+    "description": "Treant is a small independent company in Chikkamagaluru, Karnataka, India, founded by Nesara Hippla and Sagardeep Hippla. We build free, offline-first open-source tools: designElectronics (an electronics design and simulation tool that runs on phones, browsers and desktops) and MyFiles (a phone-first index of paper documents). Funding pays for full-time maintenance, new features and releases.",
+    "webpageUrl": {
+      "url": "https://treantlabs.com",
+      "wellKnown": "https://treantlabs.com/.well-known/funding-manifest-urls"
+    }
+  },
+  "projects": [
+    {
+      "guid": "designelectronics",
+      "name": "designElectronics",
+      "description": "A free breadboard, schematic and PCB designer that runs on phones, in any browser and on the desktop. The three views stay linked, designs export to Gerber files for any PCB fab, and a live simulator runs circuits plus Arduino and ESP32 sketches line by line. Fully offline, no account; a design is a single shareable .dez file. Built in C with SDL3.",
+      "webpageUrl": {
+        "url": "https://rorretbolt.github.io/designElectronics/",
+        "wellKnown": "https://rorretbolt.github.io/designElectronics/.well-known/funding-manifest-urls"
+      },
+      "repositoryUrl": {
+        "url": "https://github.com/rORrEtboLt/designElectronics",
+        "wellKnown": "https://github.com/rORrEtboLt/designElectronics/blob/main/.well-known/funding-manifest-urls"
+      },
+      "licenses": [
+        "spdx:MIT"
+      ],
+      "tags": [
+        "electronics",
+        "pcb-design",
+        "schematic",
+        "breadboard",
+        "circuit-simulation",
+        "arduino",
+        "esp32",
+        "education",
+        "sdl3",
+        "offline-first"
+      ]
+    }
+  ],
+  "funding": {
+    "channels": [
+      {
+        "guid": "treant-bank",
+        "type": "bank",
+        "description": "Bank transfer to Treant Private Limited's current account in India. Details on request at hello@treantlabs.com."
+      },
+      {
+        "guid": "razorpay",
+        "type": "payment-provider",
+        "address": "https://razorpay.me/@treant",
+        "description": "One-off donations via Razorpay (UPI, cards, netbanking)."
+      }
+    ],
+    "plans": [
+      {
+        "guid": "maintainer",
+        "status": "active",
+        "name": "Maintainer support",
+        "description": "Funds a year of full-time maintenance: Android and iOS releases, more part models, PCB routing improvements, simulator accuracy and documentation.",
+        "amount": 25000,
+        "currency": "USD",
+        "frequency": "yearly",
+        "channels": [
+          "treant-bank"
+        ]
+      },
+      {
+        "guid": "donate",
+        "status": "active",
+        "name": "Donate any amount",
+        "description": "One-off support of any size.",
+        "amount": 0,
+        "currency": "USD",
+        "frequency": "one-time",
+        "channels": [
+          "razorpay",
+          "treant-bank"
+        ]
+      }
+    ],
+    "history": []
+  }
+}
