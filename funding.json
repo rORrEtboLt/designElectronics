@@ -40,6 +40,33 @@
         "sdl3",
         "offline-first"
       ]
+    },
+    {
+      "guid": "myfiles",
+      "name": "MyFiles",
+      "description": "A phone-first, offline index of paper documents kept in numbered envelopes or box files. Scan pages with edge detection and on-device OCR, print QR labels, then search the text to find which envelope holds a paper. Syncs with your own self-hosted server when online. SDL3 app in C with SQLite FTS5, plus a Node.js/Hapi/PostgreSQL backend.",
+      "webpageUrl": {
+        "url": "https://rorretbolt.github.io/MyFiles/",
+        "wellKnown": "https://rorretbolt.github.io/MyFiles/.well-known/funding-manifest-urls"
+      },
+      "repositoryUrl": {
+        "url": "https://github.com/rORrEtboLt/MyFiles",
+        "wellKnown": "https://github.com/rORrEtboLt/MyFiles/blob/main/.well-known/funding-manifest-urls"
+      },
+      "licenses": [
+        "spdx:MIT"
+      ],
+      "tags": [
+        "document-management",
+        "ocr",
+        "offline-first",
+        "qr-code",
+        "scanner",
+        "self-hosted",
+        "sqlite",
+        "sdl3",
+        "personal-archive"
+      ]
     }
   ],
   "funding": {
@@ -58,11 +85,23 @@
     ],
     "plans": [
       {
-        "guid": "maintainer",
+        "guid": "designelectronics-maintainer",
         "status": "active",
-        "name": "Maintainer support",
+        "name": "designElectronics maintainer support",
         "description": "Funds a year of full-time maintenance: Android and iOS releases, more part models, PCB routing improvements, simulator accuracy and documentation.",
         "amount": 25000,
+        "currency": "USD",
+        "frequency": "yearly",
+        "channels": [
+          "treant-bank"
+        ]
+      },
+      {
+        "guid": "myfiles-maintainer",
+        "status": "active",
+        "name": "MyFiles maintainer support",
+        "description": "Funds a year of maintenance: Android and iOS releases, better OCR for Indian scripts, easier self-hosting of the sync server, and documentation.",
+        "amount": 10000,
         "currency": "USD",
         "frequency": "yearly",
         "channels": [
