@@ -58,6 +58,7 @@ void hierarchyTests(int& failures);
 void decorationLayerTests(int& failures);
 void decorationStackTests(int& failures);
 void hitTests(int& failures);
+void placementTests(int& failures);
 void configTests(int& failures);
 void tooltipTests(int& failures);
 void simulationMenuTests(int& failures);
@@ -1808,6 +1809,7 @@ int selftest() {
     decorationLayerTests(failures);
     decorationStackTests(failures);
     hitTests(failures);
+    placementTests(failures);
     textSelectionTests(failures);
     inlineAnnoTests(failures);
     textModeTests(failures);
@@ -2725,6 +2727,40 @@ void hitTests(int& failures) {
         check(joined, "a free end touching another wire counts as connected", failures);
         check(redAfterDelete, "deleting the part turns its wire ends red again", failures);
     }
+}
+
+// ---- placing a part: its copies in the other views must not land on anything ----
+// A part placed in one view is also put into the others. Dropped there on top of a
+// breadboard row or another part's pins, it joined their nets, and a ratsnest line
+// to an unrelated part appeared that could not be removed from the view in use.
+void placementTests(int& failures) {
+    printf("Placing parts\n");
+    App a;
+    a.ui.s = 1.f;
+    a.rCanvas = Rect(0, 0, 1200, 800);
+    a.view = SCH;
+    a.cam[SCH].zoom = 1.f;
+    a.cam[SCH].valid = true;
+    a.doc.addPart("breadboard", {{"size", "half+"}}, {0, 0});
+    a.doc.addPart("pcb_board", {}, {0, 0});
+    LibEntry res{"resistor", "Resistor", "Core", {}};
+    // more than the 8-step cascade, so two parts would share a spot
+    for (int i = 0; i < 12; i++) a.addPart(res, Vec2(i * 2000.f, 0));
+    a.ensureConn();
+    size_t lines = 0;
+    for (int v = 0; v < NUM_VIEWS; v++) lines += a.conn.ratsnest(a.doc, v).size();
+    bool alone = true;
+    for (auto& p : a.doc.parts) {
+        if (p.type != "resistor") continue;
+        for (size_t i = 0; i < p.def->pins.size(); i++)
+            for (auto& o : a.doc.parts)
+                if (o.id != p.id && o.def)
+                    for (size_t j = 0; j < o.def->pins.size(); j++)
+                        if (a.conn.netOf(p.id, (int)i) == a.conn.netOf(o.id, (int)j)) alone = false;
+    }
+    printf("  ratsnest lines %zu, every new pin on its own net %d\n", lines, (int)alone);
+    check(lines == 0, "newly placed parts show no ratsnest lines in any view", failures);
+    check(alone, "a newly placed part is not connected to anything", failures);
 }
 
 // ---- config.toml: the preferences file, its migration and its fallbacks ----

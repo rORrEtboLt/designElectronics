@@ -942,6 +942,42 @@ void App::selectAll() {
     for (auto& a : doc.annos) if (a.view == view && !a.hidden) selAnnos.insert(a.id);
 }
 
+// Whether part p, as placed in view v, sits clear of every other part (boards
+// aside: a part on a PCB is not connected to it) and every wire end in that view.
+static bool spotIsFree(const Document& doc, const PartInst& p, int v) {
+    const float gap = 100;  // keep a little air so pins are well apart
+    Rect r = p.worldBounds(v);
+    r = Rect(r.x - gap, r.y - gap, r.w + 2 * gap, r.h + 2 * gap);
+    for (auto& o : doc.parts) {
+        if (o.id == p.id || !o.def || !o.inView(v) || o.def->isBoard) continue;
+        if (r.overlaps(o.worldBounds(v))) return false;
+    }
+    for (auto& w : doc.wires) {
+        if (w.view != v || w.pts.empty()) continue;
+        if (r.contains(w.pts.front()) || r.contains(w.pts.back())) return false;
+    }
+    return true;
+}
+
+// Moves a newly added part to the nearest free spot in view v, searching outwards
+// in rings of grid-aligned steps the size of the part.
+static void moveToFreeSpot(const Document& doc, PartInst& p, int v, float grid) {
+    if (!p.def || !p.inView(v) || spotIsFree(doc, p, v)) return;
+    Vec2 start = p.place[v].pos;
+    Rect b = p.worldBounds(v);
+    float step = std::max(std::max(b.w, b.h), 300.f);
+    if (grid > 0) step = std::ceil(step / grid) * grid;
+    for (int ring = 1; ring <= 40; ring++) {
+        for (int dy = -ring; dy <= ring; dy++)
+            for (int dx = -ring; dx <= ring; dx++) {
+                if (std::max(std::abs(dx), std::abs(dy)) != ring) continue;
+                p.place[v].pos = start + Vec2(dx * step, dy * step);
+                if (spotIsFree(doc, p, v)) return;
+            }
+    }
+    p.place[v].pos = start;  // nothing free nearby: leave it where it was put
+}
+
 void App::addPart(const LibEntry& e, Vec2 world) {
     PartDefPtr def = getPartDef(e.type, e.props);
     if (!def) return;
@@ -966,6 +1002,10 @@ void App::addPart(const LibEntry& e, Vec2 world) {
         else pos = Vec2(cascade * 300.f, cascade * 200.f);
         p.place[v].pos = pos;
         snapPart(p, v, gridSize(v));
+        // Only the view in use gets the spot the user picked: dropping a part onto a
+        // breadboard there plugs it in on purpose. In the other views it must not land
+        // on a breadboard, another part's pins or a wire end, or it joins their nets.
+        if (v != view) moveToFreeSpot(doc, p, v, gridSize(v));
     }
     selParts = {p.id};
     selWires.clear(); selNotes.clear(); selAnnos.clear();
