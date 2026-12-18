@@ -2,6 +2,10 @@ Free, open-source electronics design for desktop and phone: breadboard, schemati
 
 📖 **Documentation:** https://rorretbolt.github.io/designElectronics/ · 🌐 **Try it in your browser:** https://rorretbolt.github.io/designElectronics/#app
 
+## What's new in 0.3.1
+
+- **Fixed:** a newly placed part could connect itself to an unrelated part, with a ratsnest line that couldn't be removed ([#11](https://github.com/rORrEtboLt/designElectronics/issues/11)). In the views you aren't working in, new parts now go to an empty spot, clear of the breadboard and other parts. If an older design already has a stray line, open Breadboard or PCB view and drag the part off whatever it is sitting on.
+
 ## What's new in 0.3.0
 
 **Wiring**
